@@ -350,6 +350,7 @@ extension AppModel {
 
     /// wait_plan: answered at once with what ended unheard, an ask, or a plan with nothing left to
     /// happen without the owner; else when a task it runs ends, an ask comes, or five minutes pass.
+    /// It gives what ended and what that holds up, never the whole plan, which read_plan reads.
     func waitPlan(from asking: UUID, within limit: Duration = .seconds(300)) async throws -> JSON {
         guard let owner = chat(withID: asking) else { throw Refused(why: "The thread that asked is gone.") }
         guard !runTasks(of: asking).isEmpty else { throw Refused(why: "This thread runs no task of the plan. add_tasks with `run` starts some.") }
@@ -397,8 +398,7 @@ extension AppModel {
             for task in ended { task.heard = true }
             save()
         }
-        let tasks = runTasks(of: asking).sorted { $0.number < $1.number }
-        answer["plan"] = .array(tasks.compactMap { task in task.project.map { taskJSON(task, in: ProjectPlan($0), for: owner) } })
+        let tasks = runTasks(of: asking)
         let done = tasks.allSatisfy { $0.state == "done" }
         answer["planDone"] = .bool(done)
         if done {

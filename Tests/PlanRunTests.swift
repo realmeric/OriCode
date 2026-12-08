@@ -558,4 +558,22 @@ struct PlanRunTests {
         #expect(model.startable(try task("T4")))
         await model.engine.stop()
     }
+
+    @Test func aWaitAnswersWithWhatEndedAndNotTheWholePlan() async throws {
+        let (model, lead) = try model()
+        model.engineState = .starting
+        let twelve = JSON.array((1...12).map { ["title": .string("Write part \($0)"), "done": "x", "message": .string("Write part \($0).")] })
+        _ = try ask(model, "plan.add", ["tasks": twelve, "run": true], from: lead)
+        model.conversation(for: lead).userSent("Run it")
+        let first = try opened("T1", in: model)
+        for event in done(first, replying: "Part 1 is written.") { model.route(event) }
+
+        let answer = try await model.waitPlan(from: lead.id)
+        #expect(answer.object.map { Set($0.keys) } == ["ended", "planDone"])
+        #expect(answer["ended"] == [["id": "T1", "title": "Write part 1", "state": "done", "reply": "Part 1 is written.",
+                                     "thread": ["id": .string(first.id.uuidString), "title": "Write part 1"]]])
+        #expect(answer["planDone"] == false)
+        let said = String(decoding: try answer.data(), as: UTF8.self)
+        #expect((2...12).allSatisfy { !said.contains("part \($0)") })
+    }
 }

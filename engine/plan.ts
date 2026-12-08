@@ -55,7 +55,7 @@ export const waitPlan = {
   name: "wait_plan",
   description:
     "Wait up to five minutes for tasks you run with add_tasks' `run`, and get each that ended since you last asked: done with its thread's last reply, or stuck with why and what it holds up. Answers at once when one ended unheard. " +
-    "A done task with `merge` worked in a worktree, on `branch`: bring it in with merge_thread, or with git and a commit, since what waits on it starts only once it's in. Like wait_thread, it answers at once with `asks`. `planDone` says every task you run is done.",
+    "A done task with `merge` worked in a worktree, on `branch`: bring it in with merge_thread, or with git and a commit, since what waits on it starts only once it's in. Like wait_thread, it answers at once with `asks`. `planDone` says every task you run is done. It gives only what ended: read_plan reads the rest of the plan.",
   inputSchema: { type: "object", properties: {} },
 };
 
