@@ -275,7 +275,7 @@ struct WorkflowAgentsTests {
         #expect(throws: AppModel.Refused.self) { try model.message(worker.id.uuidString, text: "hi", reason: "test", from: lead.id) }
     }
 
-    @Test func aWorkerMessagedAgainKeepsWhatItsHeadSentAndEndsItsTurnHoweverItEnds() throws {
+    @Test func aWorkerMessagedAgainKeepsWhatItsHeadSentAndEndsItsTurnHoweverItEnds() async throws {
         let (model, lead) = try model()
         model.syncAgent(of: lead, told("k1", kind: "worker", state: "done", result: "Wrote greet.test.ts."))
         let worker = try #require(model.agents(under: lead).first)
@@ -295,7 +295,13 @@ struct WorkflowAgentsTests {
         model.syncAgent(of: lead, told("k1", kind: "worker", state: "running"))
         said(["event": "user", "text": "again"])
         #expect(conversation.running)
+        // A wait on it hears it end so, not when its five minutes are up.
+        let waiting = Task { try await model.wait(on: worker.id.uuidString, from: lead.id) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.turnWaits[worker.id]?.count == 1)
         model.syncAgent(of: lead, told("k1", kind: "worker", state: "stopped"))
         #expect(!conversation.running && !worker.agentWorking)
+        #expect(try await waiting.value["state"] == "idle")
+        #expect(model.turnWaits[worker.id] == nil)
     }
 }

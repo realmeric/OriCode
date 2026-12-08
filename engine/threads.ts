@@ -56,7 +56,7 @@ export const messageThread = {
 export const waitThread = {
   name: "wait_thread",
   description:
-    "Wait up to five minutes for a thread's turn to end and get its last reply, a long one cut with the `message` read_thread takes for the rest. One not working answers at once; one still working comes back with its state, so call again; one waiting on the user's answer says so. " +
+    "Wait up to five minutes for a thread to stop working, its turn over and any command or subagent it left running ended, and get its last reply, a long one cut with the `message` read_thread takes for the rest. One not working answers at once; one still working comes back with its state and what it still runs, so call again; one waiting on the user's answer says so. " +
     "An ask from a thread you set going comes back at once in `asks`, whichever thread you wait on: answer it with answer_ask, then wait again. One you haven't read in a wait within 30 seconds, or answered within two minutes of reading it, goes up without you, so keep waiting while they work. " +
     "`sameFiles` names files another working thread edited too: merging both will meet them.",
   inputSchema: {

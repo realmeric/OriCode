@@ -124,7 +124,10 @@ extension AppModel {
         // A failed worker's result is its error, kept as it came.
         if body["result"] != nil { agent.agentResult = state == "failed" ? Self.oneLine(body["result"]?.string) : Self.replyLine(body["result"]?.string) }
         // A worker's turn that ended without its turn.done, its head's thread gone, ends here.
-        if state != "running" { conversations[agent.id]?.stopped() }
+        if state != "running", let conversation = conversations[agent.id] {
+            conversation.stopped()
+            workEnded(agent.id)
+        }
         // Heard of in this launch, so the screen of everything running lists it.
         if outcomes[agent.id] == nil { outcomes[agent.id] = Outcome() }
         save()

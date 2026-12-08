@@ -419,6 +419,36 @@ struct OpenedThreadsTests {
         #expect(try await cut.value["state"] == "idle")
     }
 
+    @Test func aWaitOnATurnThatLeftACommandRunningAnswersWhenTheCommandEnds() async throws {
+        let (model, parent) = try model()
+        let asked = request(parent)
+        let chat = try model.open(model.opening(for: asked), asked)
+        try await working(model, chat)
+        let command: JSON = ["event": "heads", "heads": [["id": "b1", "kind": "command", "label": "npm test", "background": true]]]
+        model.route(EngineEvent(name: "heads", threadId: chat.id.uuidString, body: command))
+        let waiting = Task { try await model.wait(on: chat.id.uuidString, from: parent.id) }
+        try await Task.sleep(for: .milliseconds(50))
+        model.route(EngineEvent(name: "text", threadId: chat.id.uuidString, body: ["delta": "Started the tests."]))
+        model.route(done(chat))
+        // Its turn is over and the command runs on, so the wait stays open.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.turnWaits[chat.id]?.count == 1)
+        let timer = try #require(model.turnWaits[chat.id]?.values.first?.timer)
+        // A wait that's up while it runs says what it waits on, and nothing says finished.
+        let still = try await model.wait(on: chat.id.uuidString, from: parent.id, within: .milliseconds(50))
+        #expect(still["state"] == "working" && still["finished"] == nil && still["reply"] == nil)
+        #expect(still["note"] == "Its turn has ended, but a command, npm test, still runs. Call wait_thread again to wait for that, or stop_thread to end it.")
+        #expect(model.turnWaits[chat.id]?.count == 1)
+        // The heads changing with the command still listed wake nothing.
+        model.route(EngineEvent(name: "heads", threadId: chat.id.uuidString, body: command))
+        #expect(model.turnWaits[chat.id]?.count == 1)
+        model.route(EngineEvent(name: "heads", threadId: chat.id.uuidString, body: ["event": "heads", "heads": []]))
+        let answer = try await waiting.value
+        #expect(answer["state"] == "idle" && answer["finished"] == true && answer["reply"] == "Started the tests.")
+        #expect(model.turnWaits[chat.id] == nil)
+        #expect(timer.isCancelled)
+    }
+
     @Test func aTitleLeftOutIsTheMessagesFirstLine() throws {
         let (model, parent) = try model()
         let asked = request(parent) { $0.title = "  " }

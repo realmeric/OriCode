@@ -583,6 +583,7 @@ extension AppModel {
             release(requestId)
         }
         if event.name == "workflow" { syncAgents(of: chat, event.body) }
+        if event.name == "heads", !conversation(for: chat).working { workEnded(chat.id) }
         if event.name == "turn.started" || event.name == "turn.done" { noteOutcome(event, of: chat) }
         if event.name == "turn.done", let spent = event.body["spent"]?.string {
             startOver(chat, spent: spent, held: event.body["held"]?.bool == true)

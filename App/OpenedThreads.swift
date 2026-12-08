@@ -458,13 +458,13 @@ extension AppModel {
         return ["thread": .string(thread.title), "id": .string(thread.id.uuidString), "stopped": true]
     }
 
-    /// wait_thread: answered when the thread's turn ends, or with its state once the wait is up.
-    /// A turn's end wakes it (turnEnded); nothing polls.
+    /// wait_thread: answered when the thread no longer works, its turn over and nothing it left
+    /// running still going, or with its state once the wait is up. workEnded wakes it; nothing polls.
     func wait(on named: String, from asking: UUID, within limit: Duration = .seconds(300)) async throws -> JSON {
         let (_, thread) = try other(named, from: asking, doing: "wait_thread")
         let id = thread.id
         // An ask of a thread it set going wakes the wait, whichever thread it waits on.
-        if conversations[id]?.running == true, asksHeld(by: asking).isEmpty {
+        if conversations[id]?.working == true, asksHeld(by: asking).isEmpty {
             let key = UUID()
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 let timer = Task {
@@ -497,6 +497,10 @@ extension AppModel {
             answer["note"] = .string((asking ?? "Still working.") + " Call wait_thread again to wait longer.")
             return .object(answer)
         }
+        if let conversation = conversations[id], conversation.working {
+            answer["note"] = .string("Its turn has ended, but \(Self.leftRunning(conversation.heads)) still \(conversation.heads.list.count { !$0.ending } == 1 ? "runs" : "run"). Call wait_thread again to wait for that, or stop_thread to end it.")
+            return .object(answer)
+        }
         conversations[id]?.saveHeld()
         // A plan's owner that waited on a task's thread has heard how the task ended.
         for task in projects.flatMap(\.tasks) where task.thread == id && task.owner == asking && (task.state == "done" || task.state == "stuck") { task.heard = true }
@@ -507,18 +511,45 @@ extension AppModel {
         return .object(answer)
     }
 
-    /// A thread's turn ended, or its work did: whoever waits on it hears now.
-    /// Whichever way it ended, the asks still with it go up.
+    /// What a thread whose turn is over left running, for a wait on it: "a command, npm test", or
+    /// how many things once there are more than three.
+    static func leftRunning(_ heads: Heads) -> String {
+        let live = heads.list.filter { !$0.ending }
+        guard live.count <= 3 else { return "\(live.count) things it started" }
+        return live.map { head in
+            let what = switch head.kind {
+            case .agent: "a subagent"
+            case .command: "a command"
+            case .workflow: "a workflow"
+            case .other: "a task"
+            }
+            return head.name.map { "\(what), \($0)," } ?? what
+        }.joined(separator: " and ")
+    }
+
+    /// A thread's turn ended, or its work did. Whichever way it ended, the asks still with it go
+    /// up, and whoever waits on it hears once it no longer works (workEnded).
     func turnEnded(_ id: UUID) {
         guard conversations[id]?.running != true else { return }
         interrupting.remove(id)
         if let chat = conversations[id]?.chat { passHeld(by: chat) }
         planTurnEnded(id)
-        guard let waits = turnWaits.removeValue(forKey: id) else { return }
-        for wait in waits.values {
+        workEnded(id)
+    }
+
+    /// The one place a thread is heard to no longer work: its turn over and nothing it left
+    /// running still going. It comes as a turn ends and as the engine's heads change with the turn
+    /// over, so more than once for one end. The waits on it are answered now; a wait_plan the
+    /// thread had running itself is answered at its turn's end, which took the call with it.
+    func workEnded(_ id: UUID) {
+        guard let waits = turnWaits[id] else { return }
+        let working = conversations[id]?.working == true
+        for (key, wait) in waits where wait.plan || !working {
             wait.timer.cancel()
             wait.done.resume()
+            turnWaits[id]?[key] = nil
         }
+        if turnWaits[id]?.isEmpty == true { turnWaits[id] = nil }
     }
 
     /// The first turn of a thread another opened has ended: that thread gets its one line, from
