@@ -428,14 +428,14 @@ export class Thread implements Session {
   }
 
   /// Whether anything is still out between turns: a message waiting, a subagent, a workflow or a
-  /// background command the CLI hasn't said the end of, an ask of the user, or the turn a task's
-  /// end is about to wake. Closing the CLI then would lose that turn: a subagent's limit, say, which
-  /// the turn it wakes is refused by too and has to wait out.
+  /// background command the CLI hasn't said the end of, an ask of the user a call waits on, or the
+  /// turn a task's end is about to wake. Closing the CLI then would lose that turn: a subagent's
+  /// limit, say, which the turn it wakes is refused by too and has to wait out.
   private busy(now = Date.now()): boolean {
     if (this.wakeDue !== undefined && now - this.wakeDue < wakeHold) return true;
     if (this.waiting.size > 0 || this.heads.size > 0 || this.backgroundCalls.size > 0) return true;
     if ([...this.workflows.values()].some((workflow) => !workflow.ended)) return true;
-    return [...asks.values()].some((ask) => ask.threadId === this.id);
+    return [...asks.values()].some((ask) => ask.threadId === this.id && !ask.late);
   }
 
   /// Sends the session /compact once a turn has ended past compactAt with nothing else out, as

@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { asks } from "./provider.ts";
+import { notAnswered, UserAsk } from "./asking.ts";
 import { askApp, Unanswered } from "./threads.ts";
-import { event } from "./wire.ts";
 
 // Seeing and using the Mac (K-290): a picture of an app's window, and clicks, keys and scrolls in
 // it, served beside the thread tools while Settings › Agents has it on, and not listed at all while
@@ -26,7 +24,7 @@ export const screenshot = {
   name: "screenshot",
   description:
     "Take a picture of one of an app's windows, the frontmost unless `window` names another, and get it back as an image with the window's title and its other windows' titles. " +
-    "The first call on an app in this thread asks the user to let you see and use it, and waits for their answer. " +
+    "The first call on an app in this thread asks the user to let you see and use it, and waits up to a minute for their answer. With none by then it says so and you go on with what doesn't need the app: the answer reaches you when it comes. " +
     "The picture is in points, at most 1568 pixels on its longer side, and its pixels are what click and scroll take: take one before you click, and another after to see what happened.",
   inputSchema: {
     type: "object",
@@ -130,10 +128,9 @@ type Found = { name: string; bundleId: string };
 /// A thread's calls on the Mac, with the apps the user has let it see and use.
 export class Hands {
   private allowed = new Set<string>();
-  /// The asks waiting, so a turn's end can take them back.
-  private waiting = new Map<string, (allow: boolean) => void>();
-  /// The question out on each app, by bundle id, which a second call on it waits on too.
-  private asking = new Map<string, Promise<boolean>>();
+  /// The question out on each app, by bundle id, while its card is up: a second call on it waits
+  /// on the same answer, or gets the same "asked" once the first call has gone on.
+  private asking = new Map<string, UserAsk>();
   private threadId: string;
 
   constructor(threadId: string) {
@@ -146,7 +143,12 @@ export class Hands {
       return { apps: (listed.apps ?? []).map((one) => ({ ...one, allowed: this.allowed.has(one.bundleId) })) };
     }
     const [asked, fields] = request(name, args);
-    const found = await this.allow(args.app);
+    const found = await this.find(args.app);
+    if (!this.allowed.has(found.bundleId)) {
+      const answer = await this.question(found);
+      if (answer === "late") return notAnswered(`to let this thread see and use ${found.name}`);
+      if (!answer) throw new Error(`The user didn't let this thread see and use ${found.name}. Don't try it again in this turn unless they ask you to.`);
+    }
     const answer = (await this.ask(asked, { bundleId: found.bundleId, ...fields })) as Record<string, unknown>;
     if (asked !== "mac.screenshot") return answer;
     const { image, mimeType, ...rest } = answer;
@@ -154,45 +156,27 @@ export class Hands {
     return new Pictured(image, typeof mimeType === "string" ? mimeType : "image/jpeg", rest);
   }
 
-  /// The app the call names, allowed: the app says which it is, and the user is asked in the
-  /// thread the first time.
-  private async allow(named: unknown): Promise<Found> {
+  /// The app the call names, as the app finds it.
+  private async find(named: unknown): Promise<Found> {
     const wanted = String(named ?? "").trim();
     if (!wanted) throw new Error("Name the app in `app`, as list_apps gives it.");
-    const found = (await this.ask("mac.find", { app: wanted })) as Found;
-    if (this.allowed.has(found.bundleId)) return found;
-    let asked = this.asking.get(found.bundleId);
-    if (!asked) {
-      asked = this.question(found).finally(() => this.asking.delete(found.bundleId));
-      this.asking.set(found.bundleId, asked);
-    }
-    if (!(await asked)) throw new Error(`The user didn't let this thread see and use ${found.name}. Don't try it again in this turn unless they ask you to.`);
-    this.allowed.add(found.bundleId);
-    return found;
+    return (await this.ask("mac.find", { app: wanted })) as Found;
   }
 
-  /// One ask in the thread, answered from its card like any permission: Allow or Deny.
-  private question(found: Found): Promise<boolean> {
-    const requestId = randomUUID();
-    return new Promise((done) => {
-      const settle = (allow: boolean) => {
-        this.waiting.delete(requestId);
-        done(allow);
-      };
-      this.waiting.set(requestId, settle);
-      asks.set(requestId, { threadId: this.threadId, answer: ({ allow }) => settle(allow), stop: () => settle(false) });
-      event("ask", {
-        threadId: this.threadId,
-        requestId,
-        kind: "permission",
-        tool: "Mac",
-        input: { app: found.name, bundleId: found.bundleId },
-        choices: [
-          { id: "deny", name: "Deny", kind: "reject_once" },
-          { id: "allow", name: "Allow", kind: "allow_always" },
-        ],
-      });
+  /// One ask in the thread, answered from its card like any permission: Allow or Deny. An Allow
+  /// that comes after the call went on lets the thread use the app from then.
+  private question(found: Found): Promise<boolean | undefined | "late"> {
+    const up = this.asking.get(found.bundleId);
+    if (up) return up.inTime;
+    const ask = new UserAsk(this.threadId, "Mac", { app: found.name, bundleId: found.bundleId }, "allow_always", (allow) =>
+      allow ? `The user let you see and use ${found.name} now, which you asked earlier.` : `The user didn't let you see and use ${found.name}, which you asked earlier. Don't ask again unless they tell you to.`,
+    );
+    this.asking.set(found.bundleId, ask);
+    void ask.answered.then((allow) => {
+      if (this.asking.get(found.bundleId) === ask) this.asking.delete(found.bundleId);
+      if (allow) this.allowed.add(found.bundleId);
     });
+    return ask.inTime;
   }
 
   /// The user allowed the app on an ask a quit cut off, which comes back with the send that
@@ -201,19 +185,20 @@ export class Hands {
     this.allowed.add(bundleId);
   }
 
-  /// The turn ended with an ask still waiting: the agent's call is gone, so the card is too.
+  /// The turn ended: a call still waiting went with it, and its answer is told to the thread.
   turnEnded(): void {
-    for (const [requestId, settle] of this.waiting) {
-      if (!asks.delete(requestId)) continue;
-      event("ask.cancelled", { threadId: this.threadId, requestId });
-      settle(false);
-    }
+    for (const ask of this.asking.values()) ask.callGone();
+  }
+
+  /// Stop, or the thread closing: the cards go, and no app is let in by them.
+  takeBack(): void {
+    for (const ask of this.asking.values()) ask.takeBack();
   }
 
   /// The switch went off: every app is asked about again once it's back on.
   forget(): void {
     this.allowed.clear();
-    this.turnEnded();
+    this.takeBack();
   }
 
   private async ask(name: string, fields: Record<string, unknown>): Promise<unknown> {

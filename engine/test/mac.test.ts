@@ -148,7 +148,7 @@ test("an app the user denies stays unseen, and what the app refuses is the tool'
 
 const molten = { name: "OriCode Molten", bundleId: "com.realmeric.oricode.molten" };
 
-test("two calls on an app at once ask once, a turn that ends with the ask up takes it back, and the switch going off forgets the app", async (t) => {
+test("two calls on an app at once ask once, a turn that ends with the ask up leaves it up, and the switch going off forgets the app", async (t) => {
   const { engine, turn, starts } = await codex(t);
   await turn("once", { mac: true });
   const url: string = (await starts())[0].config["mcp_servers.oricode"].url;
@@ -169,16 +169,19 @@ test("two calls on an app at once ask once, a turn that ends with the ask up tak
   assert.match((await second).error, /didn't let this thread see and use OriCode Molten/);
   assert.equal(engine.lines.slice(from).filter((line) => line.event === "ask").length, 1);
 
-  // The agent's call is gone with its turn, so its card is too, and the call is denied.
+  // The agent's call is gone with its turn, but its card stays (K-404): the call says the user was
+  // asked, and the answer is told to the thread when it comes.
   from = engine.lines.length;
   const cut = call(url, "screenshot", { app: "molten" });
   await find(from);
   const waiting = await engine.until((line) => line.event === "ask", from);
   await turn("once", { mac: true });
-  const cancelled = await engine.until((line) => line.event === "ask.cancelled", from);
-  assert.equal(cancelled.requestId, waiting.requestId);
-  assert.match((await cut).error, /didn't let this thread see and use OriCode Molten/);
-  assert.equal(engine.lines.slice(from).some((line) => line.event === "mac.screenshot"), false);
+  assert.equal((await cut).answered, false);
+  assert.equal(engine.lines.slice(from).some((line) => line.event === "ask.cancelled" || line.event === "mac.screenshot"), false);
+  await engine.request("answer", { requestId: waiting.requestId, allow: false, optionId: "deny" });
+  const heard = await engine.until((line) => line.event === "ask.heard", from);
+  assert.deepEqual([heard.threadId, heard.requestId], ["once", waiting.requestId]);
+  assert.match(heard.text, /^\[OriCode\] The user didn't let you see and use OriCode Molten/);
 
   // Allowed, then the switch goes off and on: the app is asked about again.
   from = engine.lines.length;

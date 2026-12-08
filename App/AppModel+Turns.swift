@@ -547,6 +547,10 @@ extension AppModel {
             save()
             return
         }
+        if event.name == "ask.heard" {
+            if let text = event.body["text"]?.string { heardLate(text, in: chat) }
+            return
+        }
         if event.name == "agent.lines" {
             transcribed(event.body, into: chat)
             return
@@ -611,6 +615,9 @@ extension AppModel {
             sameFile(after: event, in: chat)
         }
         if event.name == "turn.done" {
+            // Stop drops the late answers it hadn't heard; any turn's end may make room for them.
+            if event.body["stopReason"]?.string == "interrupted" { lateAnswers[chat.id] = nil }
+            tellLateAnswers()
             tidySubThreads()
             // A thread out of view is counted when it comes into view.
             if inView(chat.id) { readWater(for: chat, turnEnded: true) }

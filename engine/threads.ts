@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { asks } from "./provider.ts";
+import { notAnswered, UserAsk } from "./asking.ts";
 import { emit, event } from "./wire.ts";
 
 // The tools an agent has for the user's threads, served beside a head's worker tools from the
@@ -341,7 +341,7 @@ export const menuTools = [
     name: "change_thread",
     description:
       "Change what the Thread menu sets for a thread: its model, effort, fast mode, Workflows and permission mode, each held from its next message. A model is one of the thread's own agent's; a thread on another agent is open_thread's. " +
-      "A tighter permission mode is yours to set. A looser one, on this thread or another, is the user's: OriCode asks them in this thread and the call waits for their answer. If they say no, don't ask again this turn.",
+      "A tighter permission mode is yours to set. A looser one, on this thread or another, is the user's: OriCode asks them in this thread and the call waits up to a minute for their answer. With none by then it says so and you go on: the answer reaches you when it comes, and an Allow makes the change then. If they say no, don't ask again this turn.",
     inputSchema: {
       type: "object",
       properties: {
@@ -359,7 +359,7 @@ export const menuTools = [
   {
     name: "change_setting",
     description:
-      "Change one of OriCode's Settings, by the name read_oricode lists it under. One that loosens what guards the user, a higher Spend per thread or none, more Threads working at once, Threads answer first on, a looser permission mode for new threads, is theirs: OriCode asks them in this thread and the call waits for their answer. Tightening one is yours. " +
+      "Change one of OriCode's Settings, by the name read_oricode lists it under. One that loosens what guards the user, a higher Spend per thread or none, more Threads working at once, Threads answer first on, a looser permission mode for new threads, is theirs: OriCode asks them in this thread and the call waits up to a minute for their answer, then says it's still asked and the answer reaches you when it comes. Tightening one is yours. " +
       "Logins, API keys, an agent's CLI, MCP servers, shortcuts, actions, the SSH agent and seeing and using the Mac aren't here: those the user changes in Settings.",
     inputSchema: {
       type: "object",
@@ -380,7 +380,7 @@ export const menuTools = [
     name: "run_command",
     description:
       "Run a command in a terminal block in this thread, as ⌘K's Run a command… does, for something the user should watch run: a dev server, a log, a long build. It runs in this thread's folder on its own, and its output reaches you with the user's next message; your own shell is still the way for output you need now. " +
-      "Where this thread's permission mode would ask before a command, OriCode asks the user in this thread first and the call waits for them.",
+      "Where this thread's permission mode would ask before a command, OriCode asks the user in this thread first and the call waits up to a minute for them, then says it's still asked; an Allow that comes later runs the command then, and you hear of it.",
     inputSchema: { type: "object", properties: { command: { type: "string", description: "One shell line." }, reason }, required: ["command", "reason"] },
   },
   {
@@ -395,9 +395,14 @@ export const menuTools = [
 export const menuToolNames = new Set(menuTools.map((tool) => tool.name));
 
 /// A menu tool's act the user allows first: the app answers with `change`, the engine asks the user
-/// in the thread with an Allow and a Deny, as a Mac ask is, and an Allow sends the act again.
+/// in the thread with an Allow and a Deny, as a Mac ask is, and an Allow sends the act again. The
+/// call waits a minute for the answer (asking.ts); one that comes later does the act then and is
+/// told to the thread.
 export class UserAsks {
-  private waiting = new Map<string, (allow: boolean) => void>();
+  /// What each change asked about still comes to, by its sentence: the same call made again while
+  /// the card is up gets it and puts up no second card.
+  private asking = new Map<string, Promise<unknown>>();
+  private waiting = new Set<UserAsk>();
   private threadId: string;
 
   constructor(threadId: string) {
@@ -410,17 +415,18 @@ export class UserAsks {
     if (!reason && acts) throw new Error("Say why in `reason`, one line the user reads.");
     const first = (await this.send(name, args, false)) as { change?: string };
     if (typeof first?.change !== "string") return first;
-    if (!(await this.ask(first.change, reason))) throw new Error(`The user didn't allow it: ${first.change}. Don't ask again in this turn unless they tell you to.`);
-    return await this.send(name, args, true);
+    const change = first.change;
+    return await (this.asking.get(change) ?? this.ask(name, args, change, reason));
   }
 
-  /// The turn ended with an ask still waiting: the call is gone, so the card is too.
+  /// The turn ended: a call still waiting went with it, and its answer is told to the thread.
   turnEnded(): void {
-    for (const [requestId, settle] of this.waiting) {
-      if (!asks.delete(requestId)) continue;
-      event("ask.cancelled", { threadId: this.threadId, requestId });
-      settle(false);
-    }
+    for (const ask of this.waiting) ask.callGone();
+  }
+
+  /// Stop, or the thread closing: the cards go, and nothing they asked is done.
+  takeBack(): void {
+    for (const ask of this.waiting) ask.takeBack();
   }
 
   private async send(tool: string, args: Record<string, unknown>, allowed: boolean): Promise<unknown> {
@@ -432,26 +438,30 @@ export class UserAsks {
     }
   }
 
-  private ask(change: string, reason: string): Promise<boolean> {
-    const requestId = randomUUID();
-    return new Promise((done) => {
-      const settle = (allow: boolean) => {
-        this.waiting.delete(requestId);
-        done(allow);
-      };
-      this.waiting.set(requestId, settle);
-      asks.set(requestId, { threadId: this.threadId, answer: ({ allow }) => settle(allow), stop: () => settle(false) });
-      event("ask", {
-        threadId: this.threadId,
-        requestId,
-        kind: "permission",
-        tool: "OriCode",
-        input: { change, reason },
-        choices: [
-          { id: "deny", name: "Deny", kind: "reject_once" },
-          { id: "allow", name: "Allow", kind: "allow_once" },
-        ],
-      });
+  private ask(name: string, args: Record<string, unknown>, change: string, reason: string): Promise<unknown> {
+    const ask = new UserAsk(this.threadId, "OriCode", { change, reason }, "allow_once", (allow) => this.late(name, args, change, allow));
+    this.waiting.add(ask);
+    void ask.answered.then(() => {
+      this.waiting.delete(ask);
+      if (this.asking.get(change) === asked) this.asking.delete(change);
     });
+    const asked = ask.inTime.then(async (answer) => {
+      if (answer === "late") return notAnswered(`to allow this: ${change}`);
+      if (!answer) throw new Error(`The user didn't allow it: ${change}. Don't ask again in this turn unless they tell you to.`);
+      return await this.send(name, args, true);
+    });
+    this.asking.set(change, asked);
+    return asked;
+  }
+
+  /// An answer that came after the call went on: an Allow does the act now, as the card said.
+  private async late(name: string, args: Record<string, unknown>, change: string, allow: boolean): Promise<string> {
+    if (!allow) return `The user didn't allow what you asked earlier: ${change}. Don't ask again unless they tell you to.`;
+    try {
+      const done = await this.send(name, args, true);
+      return `The user allowed what you asked earlier, and it's done: ${change}.\n${JSON.stringify(done, null, 2)}`;
+    } catch (error) {
+      return `The user allowed what you asked earlier, ${change}, but it couldn't be done: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
 }

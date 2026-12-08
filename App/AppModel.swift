@@ -282,6 +282,9 @@ final class AppModel {
     /// once as the ask comes, or as the engine tells of the asker's thread after it, so a view
     /// reading who asks does a lookup. An ask from before a quit isn't here, and stays its holder's.
     var askers: [String: Chat] = [:]
+    /// What each thread is to be told of asks the user answered after the call went on (K-404,
+    /// LateAnswers.swift), until it can be sent.
+    @ObservationIgnored var lateAnswers: [UUID: [String]] = [:]
     /// The thread answering for each ask before the user, by its request id, while one is: the
     /// thread that set the asker's turn going, or one above it (K-296). An ask not here is the user's.
     var askHolders: [String: UUID] = [:]

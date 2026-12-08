@@ -424,8 +424,14 @@ export class Rays {
       if (name === "turn.started") this.suggested = 0;
       if (name === "turn.done") {
         this.tally(typeof fields.costUSD === "number" ? fields.costUSD : 0);
-        this.hands.turnEnded();
-        this.menu.turnEnded();
+        // Stop takes the turn's asks away; a turn that ended otherwise leaves them up (K-404).
+        if (fields.stopReason === "interrupted") {
+          this.hands.takeBack();
+          this.menu.takeBack();
+        } else {
+          this.hands.turnEnded();
+          this.menu.turnEnded();
+        }
         this.turns += 1;
         void this.undoOpen();
       }
@@ -1191,6 +1197,8 @@ export class Rays {
   /// they may hold work nobody has merged.
   close(): void {
     clearTimeout(this.timer);
+    this.hands.takeBack();
+    this.menu.takeBack();
     void this.settle();
     for (const worker of this.workers.values()) {
       if (worker.waits) clearTimeout(worker.waits.timer);

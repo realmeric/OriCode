@@ -103,7 +103,7 @@ struct TranscriptView: View {
     var body: some View {
         // Messages waiting for Claude to take them up come last, as the bubbles they'll be,
         // with the ids they'll keep: taken up, one becomes the transcript's item in place.
-        let entries = TranscriptEntry.fold(shown, thinking: showThinking) + conversation.waiting.map {
+        let entries = TranscriptEntry.fold(shown, thinking: showThinking) + conversation.waiting.filter { !$0.unseen }.map {
             TranscriptEntry.item(.user(id: $0.id, text: $0.text, images: $0.previews))
         }
         // The text streaming in, when it's into a row that's laid out: thinking that
@@ -232,7 +232,7 @@ struct TranscriptView: View {
         }
         // Only what's laid out is growth to tell of: thinking left out, or a call folded into
         // the run above it, adds no row.
-        .onChange(of: TranscriptEnd.Tail(count: conversation.items.count + conversation.waiting.count, last: entries.last?.id)) { old, tail in
+        .onChange(of: TranscriptEnd.Tail(count: conversation.items.count + conversation.waiting.count(where: { !$0.unseen }), last: entries.last?.id)) { old, tail in
             let grew = tail.grew(from: old)
             if grew { content.added = .now }
             end.grew(laidOut: grew)

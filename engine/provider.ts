@@ -227,6 +227,8 @@ export type Ask = {
   answer: (answer: Answer) => void;
   /// Tells the agent the turn it asked in was stopped.
   stop: () => void;
+  /// The call that asked has gone on without the answer (K-404), so the CLI needn't stay up for it.
+  late?: boolean;
 };
 
 /// Every ask still waiting, by its request id, so an answer finds its session.
