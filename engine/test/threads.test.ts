@@ -256,6 +256,13 @@ test("a thread lists the others and reads one through the app", async (t) => {
   assert.equal("before" in third, false);
   await engine.request("app.reply", { requestId: third.requestId, result: { transcript: "User: hi" } });
   assert.deepEqual(await whole, { transcript: "User: hi" });
+  // One message is asked for by its number, and a long one's next part by where it starts.
+  const mark = engine.lines.length;
+  const one = call(url, "read_thread", { thread: "T1", message: 0, from: 12000 });
+  const { requestId: fourth, ...wanted } = await engine.until((line) => line.event === "thread.read", mark);
+  assert.deepEqual(wanted, { event: "thread.read", threadId: "asking", thread: "T1", message: 0, from: 12000 });
+  await engine.request("app.reply", { requestId: fourth, result: { text: "hi", left: 0 } });
+  assert.deepEqual(await one, { text: "hi", left: 0 });
   // Nor is a number no transcript has a place for, which the app would have to turn into one.
   for (const before of [1e30, -1, 1.5]) {
     const asked = engine.lines.length;

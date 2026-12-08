@@ -150,7 +150,9 @@ extension AppModel {
         case "threads.list":
             return try await listThreads(for: thread, edited: event.body["edited"]?.string?.nonEmpty, named: event.body["named"]?.string?.nonEmpty, skip: event.body["skip"]?.int ?? 0)
         case "thread.read":
-            return try await readThread(event.body["thread"]?.string ?? "", before: event.body["before"]?.int, for: thread)
+            return try await readThread(
+                event.body["thread"]?.string ?? "", before: event.body["before"]?.int,
+                message: event.body["message"]?.int, from: event.body["from"]?.int ?? 0, for: thread)
         case "oricode.act":
             return try await menuAct(event.body, from: thread)
         case "plan.wait":

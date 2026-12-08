@@ -13,3 +13,6 @@ CLAUDE.md
 .claude/
 KANBAN-phone.md
 Link/.build/
+# What slowed agents down, read out of their transcripts. It names other projects, so it stays
+# on this Mac and in the board's repository.
+docs/agent-feedback-*.md

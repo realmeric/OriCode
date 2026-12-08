@@ -213,13 +213,72 @@ struct OtherThreadsTests {
         let part = OtherThreads.transcript(of: chat.id, cwd: chat.cwd, in: context)
         #expect(part.before == nil)
         #expect(part.text == """
-        User: Make the drawer 300pt wide.
-        Assistant: I'll change the width.
+        User #0: Make the drawer 300pt wide.
+        Assistant #2: I'll change the width.
         Tool: Edit App/Drawer.swift
-        Tool: Run make test (failed)
+        Tool: Run make test… [12 characters left out] (failed)
         User ran: git status
-        Assistant: \(String(repeating: "x", count: OtherThreads.part))…
+        Assistant #8: \(String(repeating: "x", count: OtherThreads.part))… [50 characters left out; read_thread with message: 8, from: 3000 gives the rest]
         """)
+    }
+
+    @Test func everyCutSaysHowMuchItLeftOut() throws {
+        let chat = try thread("Cuts")
+        let long = String(repeating: "c", count: 200)
+        try store([
+            ("shell", ShellRun(command: long, folder: "/tmp/alpha").body),
+            ("shell", ShellRun(command: "echo …", folder: "/tmp/alpha").body),
+            ("tool.use", ["event": "tool.use", "toolUseId": "r", "name": "Bash", "input": ["command": .string("\n" + long + "\ntail\n")]]),
+            ("tool.use", ["event": "tool.use", "toolUseId": "f", "name": "WebFetch", "input": ["url": .string(long)]]),
+        ], in: chat)
+
+        let shown = String(repeating: "c", count: 120)
+        #expect(OtherThreads.transcript(of: chat.id, cwd: chat.cwd, in: context).text == """
+        User ran: \(shown)… [80 characters left out]
+        User ran: echo …
+        Tool: Run \(shown)… [85 characters left out]
+        Tool: Fetch \(String(repeating: "c", count: Handover.line - 6))… [46 characters left out]
+        """)
+    }
+
+    @Test func aLongReplyIsReadBackWholeByItsNumber() async throws {
+        let (model, asking) = try model()
+        let drawer = try thread("The drawer's width")
+        let reply = (0..<3_000).map { String(format: "line %04d\n", $0) }.joined()
+        #expect(reply.count == 30_000)
+        try store([
+            ("user", ["event": "user", "text": "Report."]),
+            ("text", ["event": "text", "delta": .string(reply)]),
+        ], in: drawer)
+        let whole = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // wait_thread's reply and the transcript both say what they cut and the number to ask by.
+        #expect(OtherThreads.lastReply(of: drawer.id, in: context)?.hasSuffix("… [17999 characters left out; read_thread with message: 1, from: 12000 gives the rest]") == true)
+        let read = try await model.readThread(drawer.id.uuidString, before: nil, for: asking.id)
+        #expect(read["transcript"]?.string?.hasSuffix("… [26999 characters left out; read_thread with message: 1, from: 3000 gives the rest]") == true)
+
+        // The number names the same message once the thread has gone on.
+        try store([("user", ["event": "user", "text": "Thanks."]), ("text", ["event": "text", "delta": "Any time."])], in: drawer)
+        var parts: [String] = []
+        var left: [Int] = []
+        var from = 0
+        repeat {
+            let part = try await model.readThread(drawer.id.uuidString, before: nil, message: 1, from: from, for: asking.id)
+            #expect(part["message"] == 1 && part["by"] == "Assistant")
+            parts.append(part["text"]?.string ?? "")
+            left.append(part["left"]?.int ?? -1)
+            from += parts.last?.count ?? 0
+            #expect(part["next"]?.string == (left.last == 0 ? nil : "read_thread with message: 1, from: \(from) gives the next part."))
+        } while left.last != 0 && parts.count < 5
+        #expect(parts.map(\.count) == [12_000, 12_000, 5_999] && left == [17_999, 5_999, 0])
+        #expect(parts.joined() == whole)
+
+        // A short one comes in one, and a number no message has, or a start past its end, is refused.
+        let asked = try await model.readThread(drawer.id.uuidString, before: nil, message: 0, for: asking.id)
+        #expect(asked["by"] == "User" && asked["text"] == "Report." && asked["left"] == 0 && asked["next"] == nil)
+        for (message, from) in [(99, 0), (0, 7)] {
+            await #expect(throws: AppModel.Refused.self) { try await model.readThread(drawer.id.uuidString, before: nil, message: message, from: from, for: asking.id) }
+        }
     }
 
     @Test func aLongTranscriptComesAPartAtATimeFromTheEndWithNothingLost() throws {
@@ -241,10 +300,10 @@ struct OtherThreadsTests {
         #expect(parts[0].text.hasSuffix(String(repeating: "y", count: 90)) && parts[0].text.contains("reply 39 "))
         let lines = parts.reversed().flatMap { $0.text.split(separator: "\n") }
         #expect(lines.count == 40)
-        #expect(lines.enumerated().allSatisfy { $1.hasPrefix("Assistant: reply \($0) ") })
+        #expect(lines.enumerated().allSatisfy { $1.hasPrefix("Assistant #\($0): reply \($0) ") })
         // One line longer than a page still comes, alone.
         let single = OtherThreads.transcript(of: chat.id, cwd: chat.cwd, page: 10, in: context)
-        #expect(single.text.hasPrefix("Assistant: reply 39 ") && single.before == 39)
+        #expect(single.text.hasPrefix("Assistant #39: reply 39 ") && single.before == 39)
     }
 
     @Test func aThreadReadsOneOfItsProjectsAndNoOther() async throws {
@@ -257,9 +316,9 @@ struct OtherThreadsTests {
         try store([("user", ["event": "user", "text": "Rename sum.txt."])], in: opened)
 
         let read = try await model.readThread(drawer.id.uuidString.lowercased(), before: nil, for: asking.id)
-        #expect(read == ["id": .string(drawer.id.uuidString), "title": "The drawer's width", "state": "idle", "transcript": "User: Make the drawer 300pt wide."])
+        #expect(read == ["id": .string(drawer.id.uuidString), "title": "The drawer's width", "state": "idle", "transcript": "User #0: Make the drawer 300pt wide."])
         // One it opened in another project is its to read; that project's own threads aren't.
-        #expect(try await model.readThread(opened.id.uuidString, before: nil, for: asking.id)["transcript"] == "User: Rename sum.txt.")
+        #expect(try await model.readThread(opened.id.uuidString, before: nil, for: asking.id)["transcript"] == "User #0: Rename sum.txt.")
         for named in [beta.id.uuidString, "The drawer's width", ""] {
             await #expect(throws: AppModel.Refused.self) { try await model.readThread(named, before: nil, for: asking.id) }
         }
@@ -279,7 +338,7 @@ struct OtherThreadsTests {
         #expect(context.hasChanges)
 
         let read = try await model.readThread(drawer.id.uuidString, before: nil, for: asking.id)
-        #expect(read["transcript"] == "User: Make the drawer 300pt wide.")
+        #expect(read["transcript"] == "User #0: Make the drawer 300pt wide.")
         #expect(drawer.updatedAt == was)
     }
 

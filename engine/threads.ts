@@ -56,7 +56,7 @@ export const messageThread = {
 export const waitThread = {
   name: "wait_thread",
   description:
-    "Wait up to five minutes for a thread's turn to end and get its last reply. One not working answers at once; one still working comes back with its state, so call again; one waiting on the user's answer says so. " +
+    "Wait up to five minutes for a thread's turn to end and get its last reply, a long one cut with the `message` read_thread takes for the rest. One not working answers at once; one still working comes back with its state, so call again; one waiting on the user's answer says so. " +
     "An ask from a thread you set going comes back at once in `asks`, whichever thread you wait on: answer it with answer_ask, then wait again. One you haven't read in a wait within 30 seconds, or answered within two minutes of reading it, goes up without you, so keep waiting while they work. " +
     "`sameFiles` names files another working thread edited too: merging both will meet them.",
   inputSchema: {
@@ -175,13 +175,15 @@ export const listThreads = {
 export const readThread = {
   name: "read_thread",
   description:
-    "Read a thread's transcript, its latest part: what the user said, what the agent answered and each tool call as a line, oldest first, up to about 12,000 characters with long messages cut. Pass `before` back for the part ahead of it. " +
+    "Read a thread's transcript, its latest part: what the user said, what the agent answered, each message with its number, and each tool call as a line, oldest first, up to about 12,000 characters with long messages cut. Pass `before` back for the part ahead of it, or a message's number as `message` for that one whole. " +
     "The thread isn't told. Read only what the user's question needs.",
   inputSchema: {
     type: "object",
     properties: {
       thread: { type: "string", description: "The thread's id, from list_threads or from open_thread's answer." },
       before: { type: "number", description: "The `before` of an earlier answer." },
+      message: { type: "number", description: "A message's number, the 14 of `Assistant #14`: that message alone, a long one in parts." },
+      from: { type: "number", description: "With `message`: where its next part starts, as `next` says." },
     },
     required: ["thread"],
   },

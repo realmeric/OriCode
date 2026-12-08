@@ -186,7 +186,8 @@ enum OtherThreads {
 
     /// The latest part of a thread's transcript, or the part before `before`: your messages, the
     /// replies and each tool call as a line, as a handover tells a thread (Handover), gathered
-    /// from the end until the page is full.
+    /// from the end until the page is full. A message goes by the seq its event is stored with,
+    /// which names it however the thread goes on.
     static func transcript(of chat: UUID, cwd: String, before: Int? = nil, page: Int = OtherThreads.page, in context: ModelContext) -> Part {
         let end = before ?? .max
         var descriptor = FetchDescriptor<Event>(
@@ -213,10 +214,11 @@ enum OtherThreads {
                 guard let body = try? decoder.decode(JSON.self, from: event.payload),
                       let text = body[event.kind == "user" ? "text" : "delta"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
                 else { continue }
-                line = (event.kind == "user" ? "User: " : "Assistant: ") + (text.count > part ? String(text.prefix(part)) + "…" : text)
+                line = "\(event.kind == "user" ? "User" : "Assistant") #\(event.seq): " + cut(text, to: part, message: event.seq)
             case "shell":
                 guard let body = try? decoder.decode(JSON.self, from: event.payload) else { continue }
-                line = "User ran: " + ToolSummary.firstLine(body["command"]?.string ?? "")
+                let command = body["command"]?.string ?? ""
+                line = "User ran: " + saying(whatsLeftOf: command, after: ToolSummary.firstLine(command))
             default:
                 guard let body = try? decoder.decode(JSON.self, from: event.payload) else { continue }
                 let name = body["name"]?.string ?? ""
@@ -224,7 +226,10 @@ enum OtherThreads {
                     toolUseId: body["toolUseId"]?.string ?? "", name: name, input: body["input"] ?? .null,
                     declared: ToolKind(body["kind"], tool: name), view: body["view"] ?? .null)
                 line = ToolSummary.line(for: call, cwd: cwd).replacingOccurrences(of: "\n", with: " ")
-                if line.count > Handover.line { line = String(line.prefix(Handover.line)) + "…" }
+                // A command is on its line already shortened, to its first line.
+                let command = call.kind == .run ? call.shown("command").map { ToolSummary.relative(command: $0, to: cwd) }
+                    : call.oricodeTool == "run_command" ? call.input["command"]?.string : nil
+                line = command?.nonEmpty.map { saying(whatsLeftOf: $0, after: line) } ?? cut(line, to: Handover.line)
                 line = "Tool: " + line + (failed.contains(call.toolUseId) ? " (failed)" : "")
             }
             // The latest line is always there, however long.
@@ -238,6 +243,37 @@ enum OtherThreads {
         }
         let more = full || events.count == pageEvents
         return Part(text: lines.reversed().joined(separator: "\n"), before: more ? oldest : nil)
+    }
+
+    /// Text cut to `limit`, saying how much that left out and, for a message, where the rest is.
+    static func cut(_ text: String, to limit: Int, message: Int? = nil) -> String {
+        guard text.count > limit else { return text }
+        let rest = message.map { "; read_thread with message: \($0), from: \(limit) gives the rest" } ?? ""
+        return "\(text.prefix(limit))… [\(text.count - limit) characters left out\(rest)]"
+    }
+
+    /// A line that ends in a command's first line, saying how much of the command isn't on it.
+    private static func saying(whatsLeftOf command: String, after line: String) -> String {
+        let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = ToolSummary.firstLine(command)
+        // A first line too long to show ends in an ellipsis that isn't the command's.
+        let whole = command.hasPrefix(shown)
+        let left = command.count - shown.count + (whole ? 0 : 1)
+        guard left > 0 else { return line }
+        return "\(whole ? line[...] : line.dropLast())… [\(left) characters left out]"
+    }
+
+    /// A message of a thread, yours or a reply, whole, by its number in a transcript. Nil when no
+    /// message has that number.
+    static func message(_ number: Int, of chat: UUID, in context: ModelContext) -> (by: String, text: String)? {
+        var descriptor = FetchDescriptor<Event>(
+            predicate: #Predicate { $0.chat?.id == chat && $0.seq == number && ($0.kind == "user" || $0.kind == "text") })
+        descriptor.fetchLimit = 1
+        guard let event = try? context.fetch(descriptor).first,
+              let body = try? JSONDecoder().decode(JSON.self, from: event.payload),
+              let text = body[event.kind == "user" ? "text" : "delta"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
+        else { return nil }
+        return (event.kind == "user" ? "User" : "Assistant", text)
     }
 }
 
@@ -253,7 +289,7 @@ extension OtherThreads {
               let text = (try? JSONDecoder().decode(JSON.self, from: last.payload))?["delta"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
         else { return nil }
-        return text.count > page ? String(text.prefix(page)) + "…" : text
+        return cut(text, to: page, message: last.seq)
     }
 }
 
@@ -293,7 +329,8 @@ extension AppModel {
         }.value
     }
 
-    func readThread(_ named: String, before: Int?, for asking: UUID) async throws -> JSON {
+    /// The transcript's latest part, or with `message` that one message, a page of it from `from`.
+    func readThread(_ named: String, before: Int?, message: Int? = nil, from: Int = 0, for asking: UUID) async throws -> JSON {
         guard let chat = chat(withID: asking) else { throw Refused(why: "The thread that asked is gone.") }
         guard let thread = threads(around: chat).first(where: { $0.id.uuidString.caseInsensitiveCompare(named) == .orderedSame }) else {
             throw Refused(why: "No thread of this project has the id \(named). list_threads gives the ones there are.")
@@ -302,14 +339,28 @@ extension AppModel {
         conversations[thread.id]?.saveHeld()
         // Taken now: the thread may be deleted while its events are read.
         let (id, title, state, cwd, container) = (thread.id, thread.title, state(of: thread), thread.cwd, context.container)
-        let part = await Task.detached(priority: .userInitiated) {
-            OtherThreads.transcript(of: id, cwd: cwd, before: before, in: ModelContext(container))
+        var read: [String: JSON] = ["id": .string(id.uuidString), "title": .string(title), "state": .string(state)]
+        let (part, whole) = await Task.detached(priority: .userInitiated) {
+            let context = ModelContext(container)
+            guard let message else { return (OtherThreads.transcript(of: id, cwd: cwd, before: before, in: context), nil as (by: String, text: String)?) }
+            return (OtherThreads.Part(), OtherThreads.message(message, of: id, in: context))
         }.value
         guard self.chat(withID: id) != nil else { throw Refused(why: "That thread was deleted while it was being read.") }
-        var read: [String: JSON] = [
-            "id": .string(id.uuidString), "title": .string(title), "state": .string(state), "transcript": .string(part.text),
-        ]
-        if let before = part.before { read["before"] = .number(Double(before)) }
+        guard let message else {
+            read["transcript"] = .string(part.text)
+            if let before = part.before { read["before"] = .number(Double(before)) }
+            return .object(read)
+        }
+        guard let whole else { throw Refused(why: "No message of that thread is numbered \(message). read_thread without `message` gives each one's number.") }
+        let rest = whole.text.dropFirst(max(from, 0))
+        guard !rest.isEmpty else { throw Refused(why: "Message \(message) is \(whole.text.count) characters long, so no part of it starts at from: \(from).") }
+        let text = rest.prefix(OtherThreads.page)
+        let left = rest.count - text.count
+        read["message"] = .number(Double(message))
+        read["by"] = .string(whole.by)
+        read["text"] = .string(String(text))
+        read["left"] = .number(Double(left))
+        if left > 0 { read["next"] = .string("read_thread with message: \(message), from: \(from + text.count) gives the next part.") }
         return .object(read)
     }
 }

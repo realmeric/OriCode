@@ -174,6 +174,16 @@ struct PlanRunTests {
         #expect(try task("T2").heard)
     }
 
+    @Test func aLongReplyAnOwnerIsSentSaysWhatWasCutAndItsNumber() throws {
+        let (model, lead) = try model()
+        _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)
+        let words = try opened("T2", in: model)
+        for event in done(words, replying: String(repeating: "r", count: OtherThreads.page + 5)) { model.route(event) }
+        let number = try #require(StoredEvent.read(words.id, from: container.mainContext).last { $0.kind == "text" }?.seq)
+        let sent = try #require(StoredEvent.read(lead.id, from: container.mainContext).last { $0.kind == "wake" }?.body?["text"]?.string)
+        #expect(sent.contains("r… [5 characters left out; read_thread with message: \(number), from: 12000 gives the rest]"))
+    }
+
     @Test func aTaskStoppedIsStuckStopsWhatWaitsOnItAndIsTakenUpAgainWhenItsThreadIsWrittenInto() async throws {
         let (model, lead) = try model()
         _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)

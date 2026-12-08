@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// A plan that runs itself (K-297): the tasks a thread added with add_tasks' `run` start as
 /// threads under it, its owner, each once every task it waits on is done, its thread's turn over
@@ -380,7 +381,12 @@ extension AppModel {
     /// A thread's last reply: from its conversation in memory, or the store.
     private func lastReply(of thread: Chat) -> String? {
         if let conversation = conversations[thread.id], let text = Self.lastText(in: conversation) {
-            return text.count > OtherThreads.page ? String(text.prefix(OtherThreads.page)) + "…" : text
+            // A cut one says its number, which its event has.
+            guard text.count > OtherThreads.page,
+                  let item = conversation.items.last(where: { if case .text = $0 { true } else { false } })?.id,
+                  let event = try? context.fetch(FetchDescriptor<Event>(predicate: #Predicate { $0.id == item })).first
+            else { return text }
+            return OtherThreads.cut(text, to: OtherThreads.page, message: event.seq)
         }
         return OtherThreads.lastReply(of: thread.id, in: context)
     }
