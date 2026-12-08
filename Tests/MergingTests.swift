@@ -186,4 +186,21 @@ struct MergingTests {
         model.route(event("turn.started", x))
         #expect(model.conversations[x.id]?.sameFiles.isEmpty == true)
     }
+
+    @Test func aWaitNamesTenOfElevenSameFilesAndCountsTheOne() async throws {
+        let (model, parent, x, y) = try model()
+        for chat in [x, y] { model.route(event("turn.started", chat)) }
+        let files = (1...11).map { "image\($0).png" }
+        for (n, file) in files.enumerated() {
+            for chat in [y, x] {
+                model.route(event("tool.use", chat, ["toolUseId": .string("\(chat.title)\(n)"), "name": "Write", "input": ["file_path": .string((chat.cwd as NSString).appendingPathComponent(file)), "content": "b"]]))
+                model.route(event("tool.result", chat, ["toolUseId": .string("\(chat.title)\(n)"), "content": "ok"]))
+            }
+        }
+        #expect(model.conversations[x.id]?.sameFiles.count == 11)
+        model.route(event("turn.done", x, ["stopReason": "end_turn"]))
+        let waited = try await model.wait(on: x.id.uuidString, from: parent.id)
+        #expect(waited["sameFiles"]?.array?.compactMap { $0["path"]?.string } == Array(files.prefix(10)))
+        #expect(waited["sameFilesMore"] == 1)
+    }
 }

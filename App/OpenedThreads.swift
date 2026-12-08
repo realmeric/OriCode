@@ -486,8 +486,10 @@ extension AppModel {
             }
         }
         // What its turn edited that another working thread edited in its own: the merge will meet it.
+        // Ten at most, and how many more, so a merge's worth of images can't flood the answer.
         if let same = conversations[id]?.sameFiles, !same.isEmpty {
-            answer["sameFiles"] = .array(same.map { ["path": .string($0.path), "thread": .string($0.title), "id": .string($0.thread.uuidString)] })
+            answer["sameFiles"] = .array(same.prefix(10).map { ["path": .string($0.path), "thread": .string($0.title), "id": .string($0.thread.uuidString)] })
+            if same.count > 10 { answer["sameFilesMore"] = .number(Double(same.count - 10)) }
         }
         if let conversation = conversations[id], conversation.running {
             // An ask a third thread holds first is waiting on that thread, not the user.
