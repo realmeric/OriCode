@@ -179,6 +179,18 @@ test("hello's rows start on the catalog's default for the model they run", () =>
   ]);
 });
 
+test("an SDK row says which API model it runs, which a catalog row's id already is", () => {
+  assert.deepEqual(hello.slice(0, 5).map((model) => [model.id, model.runs]), [
+    ["default", "claude-opus-5-5"],
+    ["opus[1m]", "claude-opus-5-5"],
+    ["claude-fable-5-1[1m]", "claude-fable-5-1"],
+    ["sonnet", "claude-sonnet-5"],
+    ["haiku", "claude-haiku-4-5-20251001"],
+  ]);
+  assert.deepEqual(hello.slice(5).filter((model) => "runs" in model), []);
+  assert.equal("runs" in fromSDK([{ value: "my-model", displayName: "My model", description: "" }])[0], false);
+});
+
 /// An idle CLI as the probes use it: switched through models and read with get_settings. It
 /// knows each model's default level, the settings it loaded and, when it was launched with
 /// Ultracode, the models Ultracode runs on. It turns a model in `refused` down the way Claude

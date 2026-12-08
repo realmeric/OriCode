@@ -534,7 +534,7 @@ test("a head that chooses fans out through a plan that runs: each task names its
 
   const tasks = [
     { title: "Write a.py", done: "a.py runs", message: "Write a.py.", agent: "codex", model: "gpt-small", effort: "low", worktree: true, reason: "Mechanical, so small at low" },
-    { title: "Test a.py", done: "its tests pass", waitsOn: [1], message: "Test a.py.", model: "gpt-large", reason: "Tests need care, so large" },
+    { title: "Test a.py", done: "its tests pass", waitsOn: [1], message: "Test a.py.", model: "large", reason: "Tests need care, so large" },
   ];
   assert.match((await call(url, "add_tasks", { run: true, tasks: [{ title: "Write a.py", done: "x", model: "gpt-small", reason: "x" }] })).error, /^With run, each task needs the first message its thread is sent, in `message`: Write a\.py has none\./);
   assert.match((await call(url, "add_tasks", { run: true, tasks: [{ title: "Write a.py", done: "x", message: "go", reason: "x" }] })).error, /^Name the model for Write a\.py in `model`/);
@@ -544,9 +544,10 @@ test("a head that chooses fans out through a plan that runs: each task names its
   const asked = await engine.until((line) => line.event === "plan.add", from);
   assert.equal(asked.run, true);
   assert.deepEqual(asked.tasks, tasks.map((task) => ("waitsOn" in task ? { ...task, waitsOn: ["1"] } : task)));
-  await engine.request("app.reply", { requestId: asked.requestId, result: { added: [{ id: "T1" }, { id: "T2" }] } });
-  assert.deepEqual(await adding, { added: [{ id: "T1" }, { id: "T2" }] });
-  // Each task's model and why go to the app for ⌘I, as a worker's do; the second at the head's level, which its model has.
+  const added = [{ id: "T1", model: "gpt-small" }, { id: "T2", model: "gpt-large" }];
+  await engine.request("app.reply", { requestId: asked.requestId, result: { added } });
+  assert.deepEqual(await adding, { added });
+  // Each task's model and why go to the app for ⌘I, as a worker's do: the model the app took, and the second at the head's level, which it has.
   const chose = engine.lines.slice(from).filter((line) => line.event === "head.chose").map(({ event, ...rest }) => rest);
   assert.deepEqual(chose, [
     { threadId: "k297", worker: "T1", agent: "codex", model: "gpt-small", name: "GPT Small", effort: "low", label: "Write a.py", reason: "Mechanical, so small at low" },

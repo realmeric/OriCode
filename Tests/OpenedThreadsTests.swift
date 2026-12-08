@@ -517,6 +517,72 @@ struct OpenedThreadsTests {
         #expect(model.threads(under: parent).map(\.id) == [chat.id])
     }
 
+    /// Claude Code's list as one Mac had it on 2026-12-08, aliases beside full ids.
+    static let claudeList = """
+    [{"id":"default","runs":"claude-opus-5-5"},{"id":"opus","runs":"claude-opus-5-5"},{"id":"claude-fable-5-2[1m]","runs":"claude-fable-5-2"},
+     {"id":"sonnet","runs":"claude-sonnet-5-5"},{"id":"haiku","runs":"claude-haiku-5-5"},{"id":"claude-haiku-4-5-20251001","more":true},
+     {"id":"claude-sonnet-5","more":true},{"id":"claude-opus-5","more":true},{"id":"claude-fable-5","more":true},{"id":"claude-opus-4-8","more":true}]
+    """
+
+    static func listed(_ json: String) throws -> [ModelOption] {
+        let rows = try JSONDecoder().decode([JSON].self, from: Data(json.utf8))
+        let filled: [JSON] = rows.map { row in
+            .object((row.object ?? [:]).merging(["name": row["id"] ?? "", "description": "", "efforts": ["low", "high"], "fast": false, "ultra": false]) { own, _ in own })
+        }
+        // As hello's list is kept, before the engine has said which models run workflows.
+        return try JSON.array(filled).decode([ModelOption].self).map(\.assumingWorkflows)
+    }
+
+    @Test func aClaudeModelGoesByItsListedIdItsAPIIdOrItsFamilysName() throws {
+        let (model, parent) = try model()
+        model.models = try Self.listed(Self.claudeList)
+        func taken(_ name: String) -> String? { model.modelID(named: name, on: "claude") }
+
+        for row in model.models { #expect(taken(row.id) == row.id) }
+        // The API id, with or without a date or `[1m]`, is the alias that runs it rather than Default.
+        #expect(taken("claude-opus-5-5") == "opus")
+        #expect(taken("claude-opus-5-5[1m]") == "opus")
+        #expect(taken("claude-opus-5-5-20261101") == "opus")
+        #expect(taken("claude-opus-5-5-20261101[1m]") == "opus")
+        #expect(taken("claude-sonnet-5-5") == "sonnet")
+        #expect(taken("claude-fable-5-2") == "claude-fable-5-2[1m]")
+        #expect(taken("claude-haiku-4-5") == "claude-haiku-4-5-20251001")
+        #expect(taken("claude-haiku-4-5[1m]") == "claude-haiku-4-5-20251001")
+        #expect(taken("claude-opus-4-8[1m]") == "claude-opus-4-8")
+        // A family's name is the newest of it listed.
+        #expect(taken("fable") == "claude-fable-5-2[1m]")
+        #expect(taken("sonnet[1m]") == "sonnet")
+        for name in ["claude-opus-9", "claude-opus", "opus-5-5", "gpt-large", ""] { #expect(taken(name) == nil, "\(name)") }
+
+        // open_thread takes it, and answers with the model taken.
+        let asked = request(parent) { $0.model = "claude-sonnet-5-5" }
+        let opening = try model.opening(for: asked)
+        let chat = try model.open(opening, asked)
+        #expect(chat.model == "sonnet" && AppModel.made(chat, on: .claude, opening)["model"] == "sonnet")
+        #expect(refusal(model, request(parent) { $0.model = "mythos" })?.hasPrefix("Claude Code has no model called mythos. It has: default, opus, claude-fable-5-2[1m], sonnet,") == true)
+
+        // Another agent's models keep their ids.
+        #expect(model.modelID(named: "gpt-small", on: "codex") == "gpt-small")
+        model.modelsByAgent["codex"] = try Self.listed(#"[{"id":"claude-opus-5-5"}]"#)
+        #expect(model.modelID(named: "opus", on: "codex") == nil)
+        #expect(model.modelID(named: "claude-opus-5-5[1m]", on: "codex") == nil)
+    }
+
+    @Test func theNewestOfAFamilyIsByTheModelEachRowRuns() throws {
+        let (model, _) = try model()
+        // No alias for the family: by version, past a model this Claude Code can't run yet.
+        model.models = try Self.listed(#"[{"id":"claude-opus-4-8"},{"id":"claude-opus-6","needs":"9.0.0"},{"id":"claude-opus-5"}]"#)
+        #expect(model.modelID(named: "opus", on: "claude") == "claude-opus-5")
+        // Only Default runs the newest.
+        model.models = try Self.listed(#"[{"id":"default","runs":"claude-opus-5-5"},{"id":"claude-opus-5"}]"#)
+        #expect(model.modelID(named: "opus", on: "claude") == "default")
+        #expect(model.modelID(named: "claude-opus-5-5", on: "claude") == "default")
+        // Of two rows that run one model, the one that is `[1m]` as the name is.
+        model.models = try Self.listed(#"[{"id":"sonnet","runs":"claude-sonnet-5-5"},{"id":"sonnet[1m]","runs":"claude-sonnet-5-5"}]"#)
+        #expect(model.modelID(named: "claude-sonnet-5-5", on: "claude") == "sonnet")
+        #expect(model.modelID(named: "claude-sonnet-5-5[1m]", on: "claude") == "sonnet[1m]")
+    }
+
     @Test func aHeadThatChoosesOpensNoThreadOnAModelHeadsKeepOff() throws {
         let (model, parent) = try model()
         // Heads choose is off unless turned on, since 0.5.0.
@@ -531,6 +597,11 @@ struct OpenedThreadsTests {
             $0.model = "gpt-large"
         }) == "The user keeps heads off gpt-large in Settings › Agents. Codex has: gpt-small.")
         #expect(refusal(model, request(parent) { $0.model = "sonnet" }) == "Claude Code has no model called sonnet. It has: opus.")
+        // Another name for a model kept off is that model, not the next one of its family.
+        #expect(refusal(model, request(parent) { $0.model = "claude-haiku" }) == "Claude Code has no model called claude-haiku. It has: opus.")
+        model.models.append(try Self.listed(#"[{"id":"claude-haiku-4-5-20251001"}]"#)[0])
+        #expect(refusal(model, request(parent) { $0.model = "haiku[1m]" }) == "The user keeps heads off haiku in Settings › Agents. Claude Code has: opus, claude-haiku-4-5-20251001.")
+        model.models.removeLast()
         // Left out, the model is the parent's own, which may be one kept off too.
         #expect(refusal(model, request(parent)) == nil)
         model.headsKeepOff.append("claude/opus")

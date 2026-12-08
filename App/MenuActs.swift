@@ -161,12 +161,13 @@ extension AppModel {
         let agent = agent(for: target)
         var said: [String] = []
 
-        let model = args["model"]?.string?.nonEmpty
-        if let model {
+        var model = args["model"]?.string?.nonEmpty
+        if let asked = model {
             let listed = models(of: target.providerID)
-            guard !listed.isEmpty else { throw Refused(why: "\(agent.name) didn't list its models just now, so OriCode can't tell whether \(model) is one.") }
-            guard listed.contains(where: { $0.id == model }) else {
-                throw Refused(why: "\(agent.name) has no model called \(model). It has: \(listed.map(\.id).joined(separator: ", ")).")
+            guard !listed.isEmpty else { throw Refused(why: "\(agent.name) didn't list its models just now, so OriCode can't tell whether \(asked) is one.") }
+            model = modelID(named: asked, on: target.providerID)
+            guard model != nil else {
+                throw Refused(why: "\(agent.name) has no model called \(asked). It has: \(listed.map(\.id).joined(separator: ", ")).")
             }
         }
         let option = model.flatMap { model in models(of: target.providerID).first { $0.id == model } } ?? option(for: target)

@@ -6,6 +6,24 @@ extension AppModel {
         modelsByAgent[agent] ?? []
     }
 
+    /// The id `agent` lists for the model a tool named: the id itself, or for Claude Code its API
+    /// id, with or without a date or `[1m]`, or its family's name, which takes the newest of the
+    /// family a menu can pick. Of rows that run the same model Default comes last, since what it
+    /// runs moves, and then the one that is `[1m]` as the name is. Nil when the name fits none.
+    func modelID(named name: String, on agent: String) -> String? {
+        let list = models(of: agent)
+        if list.contains(where: { $0.id == name }) { return name }
+        guard agent == ProviderInfo.claudeID else { return nil }
+        let asked = ClaudeName(name)
+        let fits = list.compactMap { option -> (id: String, version: [Int], rank: Int)? in
+            let runs = ClaudeName(option.runs ?? option.id)
+            guard option.pickable, runs.base == asked.base || runs.family == asked.base else { return nil }
+            let rank = (option.id == ModelOption.claudeDefault ? 0 : 2) + (ClaudeName(option.id).long == asked.long ? 1 : 0)
+            return (option.id, runs.version, rank)
+        }
+        return fits.max { $0.version == $1.version ? $0.rank < $1.rank : $0.version.lexicographicallyPrecedes($1.version) }?.id
+    }
+
     /// The model a ref names, while its agent lists it.
     func option(_ ref: ModelRef) -> ModelOption? {
         models(of: ref.provider).first { $0.id == ref.id }
@@ -111,5 +129,25 @@ extension AppModel {
                 modelsByAgent[agent.id] = list
             }
         }
+    }
+}
+
+/// A Claude model's name taken apart: claude-haiku-4-5-20251001[1m] is claude-haiku-4-5, of the
+/// family haiku, version 4 then 5, with the 1M suffix. An alias is its own family, and where its
+/// row says nothing of what it runs, the newest of it.
+private struct ClaudeName {
+    let base: String
+    let family: String
+    let version: [Int]
+    let long: Bool
+
+    init(_ name: String) {
+        let short = name.replacing(/\[1m\]$/.ignoresCase(), with: "")
+        long = short != name
+        base = short.replacing(/-\d{8}$/, with: "")
+        let parts = base.split(separator: "-")
+        let api = parts.count > 1 && parts[0] == "claude"
+        family = api ? String(parts[1]) : base
+        version = api ? parts.dropFirst(2).compactMap { Int($0) } : [.max]
     }
 }

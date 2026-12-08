@@ -31,6 +31,9 @@ struct ModelOption: Codable, Hashable, Sendable, Identifiable {
     var ultraRays: Bool? = nil
     /// The most tokens it reads at once, when the agent's catalog says: Claude Code's does.
     var window: Int? = nil
+    /// The API id it runs, when the agent says and the id isn't it: Claude Code's `opus` runs
+    /// claude-opus-5-5.
+    var runs: String? = nil
 
     /// The SDK's id for Default (recommended), the model Claude Code picks.
     static let claudeDefault = "default"
@@ -45,7 +48,7 @@ struct ModelOption: Codable, Hashable, Sendable, Identifiable {
         guard !ultra, ultraBlocked == nil, needs == nil else { return self }
         return ModelOption(
             id: id, name: name, description: description, efforts: efforts, fast: fast, defaultEffort: defaultEffort,
-            ultra: true, ultraBlocked: nil, more: more, needs: needs, window: window)
+            ultra: true, ultraBlocked: nil, more: more, needs: needs, window: window, runs: runs)
     }
 }
 

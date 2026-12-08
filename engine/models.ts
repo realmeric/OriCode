@@ -31,6 +31,9 @@ export type Model = {
   forbidden?: string;
   /// The most tokens it reads at once, from the catalog, which the app keeps a message under.
   window?: number;
+  /// The API id an SDK row runs, without the 1M suffix, so a tool can name the row by it. Absent
+  /// on a catalog row, whose id is one already.
+  runs?: string;
 };
 
 /// Models that take adaptive thinking, filled from the SDK's list. Asking one that doesn't
@@ -61,6 +64,7 @@ export function fromSDK(models: ModelInfo[], catalog: CatalogModel[] = []): Mode
       ultra: false,
       ultraBlocked: null,
       ...windowOf(row),
+      ...(runs(model) ? { runs: runs(model) } : {}),
     };
   });
 }

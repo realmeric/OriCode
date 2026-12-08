@@ -855,16 +855,18 @@ export class Rays {
       required(task.model, `Name the model for ${title} in \`model\`, one of that agent's from list_agents.`);
       required(task.reason, `Say why this model at this level for ${title} in \`reason\`, one line the user reads.`);
     }
-    const answer = (await this.keep("plan.add", { tasks, ...(run ? { run: true } : {}) })) as { added?: { id?: string }[] };
+    const answer = (await this.keep("plan.add", { tasks, ...(run ? { run: true } : {}) })) as { added?: { id?: string; model?: string }[] };
     if (run && this.choice) {
       for (const [index, task] of tasks.entries()) {
         const id = String(task.agent ?? "").trim() || this.choice.agent;
         const agent = this.seam.provider(id);
-        const known = agent ? (await this.seam.models(agent).catch(() => [] as Model[])).find((listed) => listed.id === task.model) : undefined;
+        // The app takes an API id or a family's name too, and says which model that was.
+        const model = answer.added?.[index]?.model ?? task.model;
+        const known = agent ? (await this.seam.models(agent).catch(() => [] as Model[])).find((listed) => listed.id === model) : undefined;
         const named = typeof task.effort === "string" && task.effort ? task.effort : undefined;
         const effort = named ?? (this.level && known?.efforts.includes(this.level) ? this.level : null);
         const label = String(task.title).split("\n")[0].slice(0, 80);
-        event("head.chose", { threadId: this.threadId, worker: answer.added?.[index]?.id ?? label, agent: id, model: task.model, name: known?.name ?? task.model, effort, label, reason: String(task.reason).trim() });
+        event("head.chose", { threadId: this.threadId, worker: answer.added?.[index]?.id ?? label, agent: id, model, name: known?.name ?? model, effort, label, reason: String(task.reason).trim() });
       }
     }
     return answer;

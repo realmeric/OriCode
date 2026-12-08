@@ -97,6 +97,22 @@ struct PlanRunTests {
         return String(decoding: read, as: UTF8.self)
     }
 
+    @Test func aTasksModelIsKeptAsItsAgentListsItAndSaidInTheAnswer() throws {
+        let (model, lead) = try model()
+        model.models = try OpenedThreadsTests.listed(OpenedThreadsTests.claudeList)
+        let tasks: JSON = [
+            ["title": "Write primes.py", "done": "it prints primes", "message": "Write primes.py.", "model": "claude-sonnet-5-5[1m]"],
+            ["title": "Test primes.py", "done": "its tests pass", "message": "Test primes.py.", "model": "fable", "waitsOn": ["T1"]],
+            ["title": "Say so", "done": "it's said", "message": "Say so.", "waitsOn": ["T2"]],
+        ]
+        let added = try ask(model, "plan.add", ["tasks": tasks, "run": true], from: lead)
+        #expect(added["added"]?.array?.map { $0["model"]?.string } == ["sonnet", "claude-fable-5-2[1m]", nil])
+        #expect(try task("T1").model == "sonnet" && task("T2").model == "claude-fable-5-2[1m]" && task("T3").model == nil)
+        #expect(throws: AppModel.Refused.self) {
+            try ask(model, "plan.add", ["tasks": [["title": "x", "done": "y", "message": "z", "model": "claude-opus-9"]], "run": true], from: lead)
+        }
+    }
+
     @Test func aPlanThatRunsStartsItsFreeTasksAtOnceUnderTheCeiling() throws {
         UserDefaults.standard.set(6, forKey: AppModel.ceilingKey)
         defer { UserDefaults.standard.removeObject(forKey: AppModel.ceilingKey) }

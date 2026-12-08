@@ -48,4 +48,33 @@ struct MenuActsTests {
         _ = try await model.menuAct(.object(allowed), from: chat.id)
         #expect(chat.permissionMode == "bypassPermissions")
     }
+
+    @Test func changeThreadTakesAModelByItsAPIIdAndAnswersWithTheOneTaken() async throws {
+        let container = try TestStore.memory()
+        let project = Project(name: "alpha", path: "/tmp/alpha")
+        container.mainContext.insert(project)
+        let model = AppModel(container: container)
+        model.support = FileManager.default.temporaryDirectory.appending(path: "oricode-menu-\(UUID().uuidString)", directoryHint: .isDirectory)
+        model.providers = [.claude]
+        model.models = try OpenedThreadsTests.listed(OpenedThreadsTests.claudeList)
+        let chat = Chat(project: project, title: "Lead", permissionMode: "acceptEdits")
+        chat.provider = "claude"
+        chat.started = true
+        container.mainContext.insert(chat)
+        try container.mainContext.save()
+        func change(_ name: String) async throws -> JSON {
+            try await model.menuAct(["tool": "change_thread", "args": ["model": .string(name), "reason": "This part wants it"]], from: chat.id)
+        }
+
+        #expect(try await change("claude-sonnet-5-5")["model"] == "sonnet")
+        #expect(chat.model == "sonnet")
+        #expect(try await change("fable")["model"] == "claude-fable-5-2[1m]")
+        #expect(chat.model == "claude-fable-5-2[1m]")
+        await #expect {
+            _ = try await change("claude-opus-9")
+        } throws: { error in
+            error.localizedDescription.hasPrefix("Claude Code has no model called claude-opus-9. It has: default, opus, ")
+        }
+        #expect(chat.model == "claude-fable-5-2[1m]")
+    }
 }

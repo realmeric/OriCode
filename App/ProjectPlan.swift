@@ -228,7 +228,13 @@ extension AppModel {
         if run { asking.planHeld = false }
         save()
         let now = ProjectPlan(project)
-        var answer: [String: JSON] = ["project": .string(project.name), "added": .array(now.tasks.filter { $0.number >= first }.map { taskJSON($0, in: now, for: asking) })]
+        let added = now.tasks.filter { $0.number >= first }.map { task in
+            var json = taskJSON(task, in: now, for: asking).object ?? [:]
+            // The model taken, which a family's name or an API id doesn't say.
+            if let model = task.model { json["model"] = .string(model) }
+            return JSON.object(json)
+        }
+        var answer: [String: JSON] = ["project": .string(project.name), "added": .array(added)]
         if run {
             let starting = now.tasks.filter { $0.number >= first && now.state(of: $0) == .ready }.map(\.name)
             answer["note"] = .string("\(starting.isEmpty ? "None starts yet" : "\(starting.joined(separator: " and ")) \(starting.count == 1 ? "starts" : "start") now"), each as a thread under this one, and the rest as what they wait on is done and merged. Wait for them with wait_plan.")
@@ -249,7 +255,9 @@ extension AppModel {
         request.effort = task["effort"]?.string?.nonEmpty
         request.worktree = task["worktree"]?.bool ?? false
         do {
-            _ = try opening(for: request, ceiling: false)
+            // Kept as its agent lists it, so its thread starts on the model this call answers with.
+            let model = try opening(for: request, ceiling: false).model
+            if request.model != nil { request.model = model }
         } catch let refused as Refused {
             throw Refused(why: "\(title): \(refused.why)")
         }
