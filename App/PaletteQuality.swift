@@ -154,6 +154,7 @@ extension AppModel {
         if project.chats.contains(where: { $0.id == besideChatID }) { besideChatID = nil }
         for chat in project.chats {
             let id = chat.id.uuidString
+            letLocksGo(of: chat.id)
             conversations[chat.id]?.forget()
             dropConversation(chat.id)
             forgetComposer(of: chat.id)

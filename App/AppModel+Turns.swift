@@ -439,6 +439,7 @@ extension AppModel {
             return
         }
         unqueue(chat, byUser: sparing == nil)
+        letLocksGo(of: chat.id)
         let conversation = conversation(for: chat)
         conversation.handBackQueue()
         // Held until it works again: nothing more of its plan starts and nothing wakes it.
@@ -726,6 +727,7 @@ extension AppModel {
         agentThreads = [:]
         askers = [:]
         releaseAll()
+        freeLocks()
         interrupting = []
         settleAgents()
         // Whatever was sent into a turn went with the engine; it goes back to the composer.

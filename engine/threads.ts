@@ -201,6 +201,35 @@ export const readThread = {
   annotations: { readOnlyHint: true },
 };
 
+const lock = { type: "string", description: "The lock's name, any words up to 200 characters, the same in every thread that shares the thing: ios-simulator, emulator-5554, living-room-tv." };
+
+/// A lock is the app's to keep, in one table for every project's threads, since the app is what
+/// hears a thread stop working (K-408). A claim on a held lock waits as wait_thread does.
+export const claimLock = {
+  name: "claim_lock",
+  description:
+    "Claim a named lock for exclusive use of something only one thread can use at a time, a simulator, an emulator or its port, a device, a television, so threads in every project take turns with it instead of running into each other. Claim it before you use the thing, and release it with release_lock once you're done. " +
+    "Any name is a lock, and the same name is the same lock for every thread, so use the one the user or your brief gives. A free lock is yours at once, and one this thread holds already says so. A held one waits its turn, first come first, and answers the moment it comes to you; after five minutes it answers with who holds it, their thread, id and project, and since when, so call again to wait longer, keeping your place in line, or do something else " +
+    "It's this thread's, a subagent's claim included, until you release it, or OriCode does when this thread stops working, is stopped, archived or deleted, or OriCode quits. You may hold several, but whoever holds the one you wait for may be waiting for one of yours: told after five minutes that it's still held, release yours before you wait again.",
+  inputSchema: {
+    type: "object",
+    properties: { lock },
+    required: ["lock"],
+  },
+};
+
+export const releaseLock = {
+  name: "release_lock",
+  description:
+    "Release a lock this thread took with claim_lock, once you're done with the simulator, emulator, port or device it stands for: the thread that has waited longest for it gets it at once, and the answer names it in `next`. " +
+    "A lock this thread doesn't hold stays as it is, and the error says who holds it.",
+  inputSchema: {
+    type: "object",
+    properties: { lock },
+    required: ["lock"],
+  },
+};
+
 /// What every session with the tools is told of suggest_thread, where its agent has somewhere to
 /// hear it. The description alone wasn't enough: an agent said in its reply what it had seen and
 /// left the tool uncalled, so this ties the call to that sentence.
@@ -224,7 +253,8 @@ export const reaching = (answersFirst: boolean) =>
     ? "What a thread you set going asks comes to you before the user, in wait_thread's answer: allow what your own mode would allow, answer its questions from what you know, deny what shouldn't happen, and pass up what your mode can't allow or you aren't sure of, each with answer_ask and a reason. "
     : "What a thread you set going asks goes to the user, not to you, and it waits on them: wait_thread says so, and once your turn is over OriCode wakes you if it still waits after a minute. Don't wait in wait_thread for an ask to come to you. ") +
   "Ask the user first only where you aren't sure they'd want it. What the user doesn't want you to do with threads is written in the project's CLAUDE.md or AGENTS.md: keep to it. " +
-  "The same server has tools that load only when you need them, which your tool search finds by name where they aren't among yours yet: read_plan, claim_task and update_task for the plan, finish_merge, and what the user does from OriCode's menus, ⌘K and Settings, named as those name it, each with a one-line reason the user reads: rename_thread, archive_thread, restore_thread, delete_thread, pin_thread, open_beside, close_other_side, show, change_thread, change_setting, add_project and run_command, and read_oricode, which takes none. To have the user look at something, point at it: show the review on the file, show the file, or open_beside the thread. What loosens what guards the user is theirs to allow, and OriCode asks them; tightening is yours.";
+  "The same server has tools that load only when you need them, which your tool search finds by name where they aren't among yours yet: read_plan, claim_task and update_task for the plan, finish_merge, and what the user does from OriCode's menus, ⌘K and Settings, named as those name it, each with a one-line reason the user reads: rename_thread, archive_thread, restore_thread, delete_thread, pin_thread, open_beside, close_other_side, show, change_thread, change_setting, add_project and run_command, and read_oricode, which takes none. To have the user look at something, point at it: show the review on the file, show the file, or open_beside the thread. What loosens what guards the user is theirs to allow, and OriCode asks them; tightening is yours. " +
+  "For something only one thread can use at a time, a simulator, an emulator's port, a device, claim_lock takes a lock by name across every project's threads, waiting its turn while another holds it, and release_lock gives it back; your tool search finds both.";
 
 /// What every session with the tools is told of them, where its agent has somewhere to hear it:
 /// that it decides, asks where it isn't sure, and keeps to the project's instruction file. `opening`

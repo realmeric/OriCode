@@ -119,7 +119,7 @@ extension AppModel {
     }
 
     /// An event that asks the app for something and waits on its answer.
-    static let asks = Set(["thread.open", "thread.message", "thread.wait", "thread.answer", "thread.stop", "thread.merge", "thread.merged", "threads.list", "thread.read", "oricode.act"]).union(planAsks)
+    static let asks = Set(["thread.open", "thread.message", "thread.wait", "thread.answer", "thread.stop", "thread.merge", "thread.merged", "threads.list", "thread.read", "oricode.act", "lock.claim", "lock.release"]).union(planAsks)
 
     func answerTool(_ event: EngineEvent, from thread: UUID) {
         guard let requestId = event.body["requestId"]?.string else { return }
@@ -161,6 +161,10 @@ extension AppModel {
                 message: event.body["message"]?.int, from: event.body["from"]?.int ?? 0, for: thread)
         case "oricode.act":
             return try await menuAct(event.body, from: thread)
+        case "lock.claim":
+            return try await claimLock(event.body["lock"]?.string ?? "", from: thread)
+        case "lock.release":
+            return try releaseLock(event.body["lock"]?.string ?? "", from: thread)
         case "plan.wait":
             return try await waitPlan(from: thread)
         case "plan.add" where event.body["run"]?.bool == true:
@@ -587,12 +591,14 @@ extension AppModel {
     /// The one place a thread is heard to no longer work: its turn over, nothing it left running
     /// still going and no thread it set going still at work (works). It comes as a turn ends and
     /// as the engine's heads change with the turn over, so more than once for one end. The waits
-    /// on it are answered now, and a run task it works is done; a wait_plan the thread had running
-    /// itself is answered at its turn's end, which took the call with it. Its opener may have
-    /// worked only for it, and so on up, and a lead with an end it hasn't heard is woken.
+    /// on it are answered now, a run task it works is done and the locks it holds go to the next
+    /// claim; a wait_plan the thread had running itself is answered at its turn's end, which took
+    /// the call with it. Its opener may have worked only for it, and so on up, and a lead with an
+    /// end it hasn't heard is woken.
     func workEnded(_ id: UUID) {
         answerWaits(on: id, plans: true)
         planWorkEnded(id)
+        letLocksGo(of: id, ifIdle: true)
         if let chat = chat(withID: id), !works(chat), let opener = chat.openedBy { workEnded(above: opener) }
         wakeLeadsSoon()
     }
@@ -604,6 +610,7 @@ extension AppModel {
         while let thread = next {
             answerWaits(on: thread.id, plans: false)
             planWorkEnded(thread.id)
+            letLocksGo(of: thread.id, ifIdle: true)
             guard !works(thread), let opener = thread.openedBy else { return }
             next = chat(withID: opener)
         }

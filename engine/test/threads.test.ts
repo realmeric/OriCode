@@ -59,7 +59,15 @@ test("a thread with no rays has the thread tools alone, is told it decides, and 
     ["open_thread", "message_thread", "wait_thread", "stop_thread", "merge_thread", "suggest_thread", "list_threads", "read_thread", "add_tasks", "wait_plan"],
   );
   assert.deepEqual(tools[0]._meta, { "anthropic/alwaysLoad": true });
-  assert.deepEqual(tools.map((tool: { name: string }) => tool.name), ["open_thread", "message_thread", "wait_thread", "stop_thread", "merge_thread", "finish_merge", "suggest_thread", "list_threads", "read_thread", "read_plan", "add_tasks", "claim_task", "update_task", "wait_plan", ...menuTools.map((tool) => tool.name)]);
+  assert.deepEqual(tools.map((tool: { name: string }) => tool.name), ["open_thread", "message_thread", "wait_thread", "stop_thread", "merge_thread", "finish_merge", "suggest_thread", "list_threads", "read_thread", "read_plan", "add_tasks", "claim_task", "update_task", "wait_plan", "claim_lock", "release_lock", ...menuTools.map((tool) => tool.name)]);
+  // The locks wait behind tool search, so `reach` names them and their descriptions hold the words an agent would search for.
+  assert.match(opening, /claim_lock takes a lock by name across every project's threads, waiting its turn while another holds it, and release_lock gives it back/);
+  for (const name of ["claim_lock", "release_lock"]) {
+    const found = tools.find((tool: { name: string }) => tool.name === name);
+    assert.equal(found._meta, undefined);
+    for (const word of ["lock", "simulator", "emulator", "port", "device"]) assert.match(found.description, new RegExp(word), `${name} says ${word}`);
+  }
+  assert.match(tools.find((tool: { name: string }) => tool.name === "claim_lock").description, /exclusive use of something only one thread can use at a time/);
   assert.match(tools[0].description, /when you judge the work wants it/);
   assert.doesNotMatch(tools[0].description, /asked|own words/);
   assert.deepEqual(tools[0].inputSchema.required, ["title", "message", "reason"]);
@@ -162,6 +170,34 @@ test("a thread another opened has every thread tool, and a message from a thread
   // The user's own message says nothing of another thread.
   assert.doesNotMatch(JSON.stringify(second.input), /From another thread/);
   assert.equal(JSON.stringify(second.input).includes(JSON.stringify(`${leading}\n\nand you?`).slice(1, -1)), true);
+  await engine.end();
+});
+
+test("claim_lock and release_lock go to the app with the lock's name, and the app's answer is the tool's", async (t) => {
+  const { engine, turn, starts } = await codex(t);
+  await turn("parent");
+  const url: string = (await starts())[0].config["mcp_servers.oricode"].url;
+  const answered = async (name: string, args: object, event: string, answer: object) => {
+    const from = engine.lines.length;
+    const calling = call(url, name, args);
+    const { requestId, ...asked } = await engine.until((line) => line.event === event, from);
+    await engine.request("app.reply", { requestId, ...answer });
+    return { asked, answer: await calling };
+  };
+  const held = { lock: "ios-simulator", yours: false, since: "2026-12-08T10:00:00Z", holder: { thread: "Build", id: "T2", project: "Blackjack" }, note: "Build still holds it." };
+  const claimed = await answered("claim_lock", { lock: " ios-simulator " }, "lock.claim", { result: held });
+  assert.deepEqual(claimed.asked, { event: "lock.claim", threadId: "parent", lock: "ios-simulator" });
+  assert.deepEqual(claimed.answer, held);
+  const refused = "Build holds ios-simulator, not this thread, so it stays theirs.";
+  const released = await answered("release_lock", { lock: "ios-simulator" }, "lock.release", { error: refused });
+  assert.deepEqual(released.asked, { event: "lock.release", threadId: "parent", lock: "ios-simulator" });
+  assert.deepEqual(released.answer, { error: refused });
+  // A lock with no name is refused before the app hears of it.
+  const from = engine.lines.length;
+  const unnamed = "Name the lock in `lock`, the same words every thread that shares the thing uses.";
+  assert.deepEqual(await call(url, "claim_lock", { lock: "  " }), { error: unnamed });
+  assert.deepEqual(await call(url, "release_lock", {}), { error: unnamed });
+  assert.equal(engine.lines.slice(from).some((line) => line.requestId), false);
   await engine.end();
 });
 

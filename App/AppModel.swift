@@ -369,6 +369,8 @@ final class AppModel {
     @ObservationIgnored var pullWatches: [String: Task<Void, Never>] = [:]
     /// wait_thread's calls by the thread they wait on, each woken when that thread's turn ends.
     @ObservationIgnored var turnWaits: [UUID: [UUID: TurnWait]] = [:]
+    /// Each named lock a thread holds, by its name, with the claims waiting for it (Locks.swift).
+    @ObservationIgnored var locks: [String: HeldLock] = [:]
     /// Tasks of a plan that runs whose thread is being made, a worktree say, so none starts twice.
     @ObservationIgnored var startingTasks: Set<UUID> = []
     /// Threads the user stopped whose turn hasn't ended yet, so a task of a plan there says so.

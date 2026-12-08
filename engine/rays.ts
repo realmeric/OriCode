@@ -13,7 +13,7 @@ import { describe } from "./thread.ts";
 import { Hands, isMacTool, macTools, Pictured } from "./mac.ts";
 import { planTools } from "./plan.ts";
 import { begin, cameIn, conflictsOf, ignoredLeft, keep, keepCommits, marked, snapshot, summary, undo, type Counted, type Merge } from "./merge.ts";
-import { answerAsk, askApp, finishMerge, listThreads, loaded, longestTurnWait, menuToolNames, menuTools, mergeThread, messageThread, mostSuggested, openThread, readThread, stopThread, suggestThread, Unanswered, UserAsks, waitThread } from "./threads.ts";
+import { answerAsk, askApp, claimLock, finishMerge, listThreads, loaded, longestTurnWait, menuToolNames, menuTools, mergeThread, messageThread, mostSuggested, openThread, readThread, releaseLock, stopThread, suggestThread, Unanswered, UserAsks, waitThread } from "./threads.ts";
 import { version } from "./version.ts";
 import { signingNow } from "./sshagent.ts";
 import { emit, event, log, tap, untap } from "./wire.ts";
@@ -491,8 +491,8 @@ export class Rays {
 
   /// The tools, in the order they always came. A head's own, the thread tools and the plan's
   /// add_tasks and wait_plan, which the lead text sends the agent to, load from the first turn;
-  /// the rest of the plan's, finish_merge, the menu's and the Mac's wait for Claude Code's tool
-  /// search. Other agents take every tool as listed.
+  /// the rest of the plan's, finish_merge, the locks, the menu's and the Mac's wait for Claude
+  /// Code's tool search. Other agents take every tool as listed.
   private listed(): object[] {
     const own = this.choice ? tools.map((tool) => (tool.name === "start_worker" ? startChosen : tool)) : this.rays.length ? tools : [];
     const plan = planTools(this.answersFirst).map((tool) => (tool.name === "add_tasks" || tool.name === "wait_plan" ? loaded(tool) : tool));
@@ -501,6 +501,8 @@ export class Rays {
       finishMerge,
       ...[suggestThread, listThreads, readThread].map(loaded),
       ...plan,
+      claimLock,
+      releaseLock,
       ...menuTools,
       ...(this.mac ? macTools : []),
     ];
@@ -570,6 +572,10 @@ export class Rays {
         return this.addTasks(args);
       case "wait_plan":
         return this.waitPlan();
+      case "claim_lock":
+        return this.lock("lock.claim", args);
+      case "release_lock":
+        return this.lock("lock.release", args);
       case "claim_task":
         return this.keep("plan.claim", { task: required(args.task, "Name the task by its id, which read_plan gives.") });
       case "update_task":
@@ -888,6 +894,18 @@ export class Rays {
       return await askApp("plan.wait", { threadId: this.threadId }, longestTurnWait + 30_000);
     } catch (error) {
       if (error instanceof Unanswered) throw new Error("OriCode didn't say how the plan is doing. Nothing was changed, so call wait_plan again.");
+      throw error;
+    }
+  }
+
+  /// claim_lock and release_lock, the app keeping the locks. A claim is answered at once when the
+  /// lock is free, the moment it comes to this thread, or once the wait is up; nothing polls.
+  async lock(name: "lock.claim" | "lock.release", args: Record<string, any>): Promise<unknown> {
+    const lock = required(args.lock, "Name the lock in `lock`, the same words every thread that shares the thing uses.");
+    try {
+      return await askApp(name, { threadId: this.threadId, lock }, name === "lock.claim" ? longestTurnWait + 30_000 : undefined);
+    } catch (error) {
+      if (error instanceof Unanswered) throw new Error(`OriCode didn't say whether ${lock} is yours. Call ${name === "lock.claim" ? "claim_lock" : "release_lock"} again, which says so.`);
       throw error;
     }
   }
