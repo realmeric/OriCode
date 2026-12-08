@@ -27,7 +27,7 @@ import { stepsEnded, subagentTranscript } from "./follow.ts";
 import { Heads } from "./heads.ts";
 import { atStep, editTools, hold } from "./others.ts";
 import { asks, readTools, told, toolsServer, toolsTimeout, type Answer, type Grant, type SendParams, type Session } from "./provider.ts";
-import { event, log } from "./wire.ts";
+import { event, failed, log } from "./wire.ts";
 import { finalShape, journalResults, stampEnds, workflowProgress, workflowShape, type WorkflowShape } from "./workflow.ts";
 
 /// What an `effort` event tells the app: the level the session sends, null for none, and
@@ -840,7 +840,7 @@ export class Thread implements Session {
   private fail(message: string): void {
     if (this.errored) return;
     this.errored = true;
-    event("error", { threadId: this.id, message });
+    failed(this.id, message);
   }
 
   /// The session this thread pointed at is gone (deleted, or from another machine). Say so
@@ -901,7 +901,7 @@ export class Thread implements Session {
     try {
       for await (const message of running) this.handle(message);
     } catch (error) {
-      if (running === this.query) event("error", { threadId: this.id, message: describe(error) });
+      if (running === this.query) failed(this.id, describe(error));
     }
     if (running !== this.query) return;
     // The CLI went away under us, and what it ran went with it. The next send starts a fresh one

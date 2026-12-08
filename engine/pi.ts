@@ -8,7 +8,7 @@ import { runSettled } from "./child.ts";
 import { unifiedHunks } from "./codex.ts";
 import type { Availability, Capabilities } from "./provider.ts";
 import { lastLine } from "./shell.ts";
-import { event, log } from "./wire.ts";
+import { event, failed, log } from "./wire.ts";
 
 // A thread on Pi, through the user's own `pi --mode rpc`: commands on its stdin and responses and
 // events on its stdout, one JSON object to a line, one process per thread. Pi keeps each thread's
@@ -310,7 +310,7 @@ export class PiSession {
   private fail(message: string): void {
     if (this.errored) return;
     this.errored = true;
-    event("error", { threadId: this.id, message });
+    failed(this.id, message);
   }
 
   private finish(turn: number, reason: string): void {

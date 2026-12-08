@@ -7,7 +7,7 @@ import { agentEnvironment } from "./acp.ts";
 import { hunks, toolView, type Hunk, type Todo, type View } from "./acp-map.ts";
 import { run, runSettled } from "./child.ts";
 import { lastLine } from "./shell.ts";
-import { event, log } from "./wire.ts";
+import { event, failed, log } from "./wire.ts";
 
 // A thread on Command Code, through the user's own `cmd` in headless mode: each turn is one
 // `cmd -p --output-format json` in the thread's folder, its prompt on stdin, resuming the thread's
@@ -335,7 +335,7 @@ export class CommandCodeSession {
   private fail(message: string): void {
     if (this.errored) return;
     this.errored = true;
-    event("error", { threadId: this.id, message });
+    failed(this.id, message);
   }
 
   private finish(turn: number, reason: string): void {

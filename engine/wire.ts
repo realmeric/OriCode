@@ -77,6 +77,19 @@ export function event(name: string, fields: Record<string, unknown> = {}): void 
   emit({ event: name, ...fields });
 }
 
+/// The words a failed request's error has when the network is what failed.
+const unreachable = /connection|network|timed? ?out|ECONN|ENOTFOUND|EAI_AGAIN|ENETUNREACH|socket|fetch failed|disconnected|offline/i;
+
+export function lostConnection(error: string): boolean {
+  return unreachable.test(error);
+}
+
+/// A thread's turn failed, with `network` when the connection to its agent is what failed, which
+/// the app sends again by itself (K-406).
+export function failed(threadId: string, message: string): void {
+  event("error", { threadId, message, ...(lostConnection(message) ? { network: true } : {}) });
+}
+
 export function log(...parts: unknown[]): void {
   process.stderr.write(parts.map(String).join(" ") + "\n");
 }

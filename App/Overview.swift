@@ -410,6 +410,9 @@ extension AppModel {
             let line = Self.stepLine(step.tool, step.detail)
             return OverviewStatus(state: .working, step: [conversation.planStep, line.nonEmpty].compactMap { $0 }.joined(separator: " · ").nonEmpty)
         }
+        if let retryAt = chat.retryAt {
+            return OverviewStatus(state: .working, step: "Trying again at \(Limit.time(retryAt))")
+        }
         if let resumeAt = chat.resumeAt {
             return OverviewStatus(state: .waiting, step: Limit.time(resumeAt))
         }

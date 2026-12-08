@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { limitReached, Thread, wakeHold } from "../thread.ts";
+import { lostConnection } from "../wire.ts";
 
 test("a reached session limit says when it resets, in milliseconds", () => {
   assert.deepEqual(limitReached({ status: "rejected", resetsAt: 1790281800, rateLimitType: "five_hour" }), {
@@ -245,4 +246,23 @@ test("a subagent and its thread refused by the same limit wait for it once", () 
     ["limited", undefined],
     ["turn.done", undefined],
   ]);
+});
+
+// What the CLI sent when seven threads stopped on "Couldn't reach Claude" on 2026-11-18 (K-406).
+test("a turn the network failed says so on its error, and one the user has to see to does not", () => {
+  const lost = { ...refusal, error: "unknown", message: { ...refusal.message, content: [{ type: "text", text: "API Error: Connection error." }] } };
+  const [error] = eventsFor([lost, result]).filter((event) => event.event === "error");
+  assert.equal(error.message, "Couldn't reach Claude. Check the network, then send again.");
+  assert.equal(error.network, true);
+  for (const kind of ["overloaded", "authentication_failed", "billing_error"]) {
+    const [refused] = eventsFor([{ ...lost, error: kind }, result]).filter((event) => event.event === "error");
+    assert.equal(refused.network, undefined, kind);
+  }
+});
+
+test("another agent's failure is the network's by its words", () => {
+  assert.equal(lostConnection("stream disconnected before completion: error sending request"), true);
+  assert.equal(lostConnection("fetch failed"), true);
+  assert.equal(lostConnection("Codex isn't signed in. Run `codex login` in Terminal, then try again."), false);
+  assert.equal(lostConnection("Command Code has no working API key. Add yours in Settings › Agents."), false);
 });

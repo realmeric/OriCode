@@ -666,4 +666,28 @@ struct PlanRunTests {
         let said = String(decoding: try answer.data(), as: UTF8.self)
         #expect((2...12).allSatisfy { !said.contains("part \($0)") })
     }
+
+    /// A turn no send started, a message the thread took up after its turn, a new session or a
+    /// quit's pickup, takes up the task it was stuck on and lifts a Stop's hold, as a send does;
+    /// one a Stop is on its way to doesn't (K-406).
+    @Test func aTurnHoweverItStartsTakesUpAStuckTaskAndLiftsAStop() throws {
+        let (model, lead) = try model()
+        let primes = Chat(project: project, title: "Write primes.py")
+        primes.started = true
+        primes.planHeld = true
+        container.mainContext.insert(primes)
+        let task = PlanTask(number: 1, title: "Write primes.py", doneWhen: "it prints primes")
+        task.project = project
+        task.owner = lead.id
+        task.thread = primes.id
+        task.state = "stuck"
+        container.mainContext.insert(task)
+        let started = EngineEvent(name: "turn.started", threadId: primes.id.uuidString, body: ["event": "turn.started", "sessionId": "s"])
+        model.interrupting.insert(primes.id)
+        model.route(started)
+        #expect(task.state == "stuck" && primes.planHeld)
+        model.interrupting.remove(primes.id)
+        model.route(started)
+        #expect(task.state == "working" && !primes.planHeld)
+    }
 }

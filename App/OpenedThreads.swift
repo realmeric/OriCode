@@ -542,6 +542,10 @@ extension AppModel {
             answer["note"] = .string("It's queued: as many threads work as the user allows at once, and it starts when one stops. Call wait_thread again to wait for that.")
             return .object(answer)
         }
+        if let retryAt = thread.retryAt {
+            answer["note"] = .string("Its connection to \(agent(for: thread).agent) failed, and it tries again by itself at \(Limit.time(retryAt)). Call wait_thread again to wait for that.")
+            return .object(answer)
+        }
         if let resumeAt = thread.resumeAt {
             answer["note"] = .string("A limit stopped it, and it goes on by itself at \(Limit.time(resumeAt)). Call wait_thread again to wait for that.")
             return .object(answer)
@@ -636,6 +640,8 @@ extension AppModel {
     func tellOpener(of chat: Chat, stopped: Bool = false) {
         guard let opener = chat.openedBy, let conversation = conversations[chat.id], let parent = self.chat(withID: opener)
         else { return }
+        // A turn the network ended is tried again, and the turn that ends it gives the line.
+        if !stopped, chat.retryAt != nil { return }
         var waiting: (resetsAt: Date, window: String?)?
         switch chat.owesOpener {
         case nil:

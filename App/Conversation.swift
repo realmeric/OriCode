@@ -586,6 +586,8 @@ final class Conversation {
     private var nextFollows = false
     /// Whether an error came in since the turn started, which makes it one that failed.
     private var failed = false
+    /// Whether that error was the connection to the agent failing, which is tried again (K-406).
+    private(set) var lostConnection = false
     /// Whether the latest turn ended by itself, neither stopped nor failed.
     private(set) var endedByItself = true
     /// What goes under a turn that's still running here, for its end: lines for threads this one
@@ -743,6 +745,7 @@ final class Conversation {
     /// The thread won't go on by itself after all.
     func cancelResume() {
         chat.resumeAt = nil
+        chat.retries = nil
         unsaved = true
         flush()
     }
@@ -782,12 +785,14 @@ final class Conversation {
         turn += 1
         running = true
         failed = false
+        lostConnection = false
         chat.started = true
         // Written to again, it's a thread in use: back in the list.
         chat.archived = false
         chat.archivedWith = nil
         chat.quitMidTurn = false
         chat.resumeAt = nil
+        chat.retries = nil
         if !chat.titleIsCustom, turn == 1 || chat.title == Chat.untitled {
             chat.title = Chat.title(from: text)
         }
@@ -799,6 +804,7 @@ final class Conversation {
         turn += 1
         running = true
         failed = false
+        lostConnection = false
         chat.archived = false
         chat.archivedWith = nil
         chat.quitMidTurn = false
@@ -943,6 +949,7 @@ final class Conversation {
     func resending() {
         running = true
         failed = false
+        lostConnection = false
     }
 
     func sendFailed(_ message: String) {
@@ -1091,6 +1098,7 @@ final class Conversation {
             writtenByCommands = []
             // A turn nobody sent, a background agent reporting back, doesn't carry the last one's error.
             failed = false
+            lostConnection = false
             // A session of the new agent's own is up, and has been handed the thread.
             if chat.handover { chat.handover = false }
             if let sessionId = event.body["sessionId"]?.string, chat.sessionId != sessionId {
@@ -1118,6 +1126,7 @@ final class Conversation {
             // Refused by a limit, the turn didn't end by itself, and the queue's next would only be
             // refused too: it goes back to the field. A subagent's limit stopped only the subagent.
             if event.body["subagent"]?.bool != true { failed = true }
+            chat.retries = nil
             record(event.name, event.body)
             if Limit.goesOn, let resetsAt = event.body["resetsAt"]?.double.map({ Date(timeIntervalSince1970: $0 / 1000) }) {
                 // Refused again past the reset, a Mac's clock ahead of Claude's: a while longer.
@@ -1153,7 +1162,10 @@ final class Conversation {
         case "tool.ended":
             keep(event.name, event.body)
         case "tool.use", "tool.result", "ask", "ask.cancelled", "error", "note":
-            if event.name == "error" { failed = true }
+            if event.name == "error" {
+                failed = true
+                lostConnection = event.body["network"]?.bool == true
+            }
             record(event.name, event.body)
         case "ask.answered":
             // The thread's mode answered it, Don't ask or Plan picked while it waited, as the user would.

@@ -413,10 +413,10 @@ extension AppModel {
         return .object(params)
     }
 
-    /// Whether Stop has something in the open thread: its turn, the agent it is, or with its turn
-    /// over what it left working.
+    /// Whether Stop has something in the open thread: its turn, the agent it is, with its turn over
+    /// what it left working, or a try after a failed connection.
     var canStop: Bool {
-        currentConversation?.running == true || chat?.agentWorking == true || chat.map(leftWorking) == true
+        currentConversation?.running == true || chat?.agentWorking == true || chat.map(leftWorking) == true || chat?.retryAt != nil
     }
 
     /// Its turn is over and it left something working: a worker, a workflow, a subagent or a
@@ -447,6 +447,8 @@ extension AppModel {
         if sparing == nil { stoppedByUser.insert(chat.id) }
         stopOpened(by: chat, sparing: sparing)
         if !conversation.running, !conversation.waitingAfterQuit {
+            // The try after a failed connection it waits for won't come.
+            if chat.retryAt != nil { callOffResume(in: chat) }
             for head in conversation.heads.list where !head.ending {
                 stop(head, in: chat)
             }
@@ -609,9 +611,12 @@ extension AppModel {
         if event.name == "workflow" { syncAgents(of: chat, event.body) }
         if event.name == "heads", !conversation(for: chat).working { workEnded(chat.id) }
         if event.name == "turn.started" || event.name == "turn.done" { noteOutcome(event, of: chat) }
+        // A Stop on its way is for this turn, which mustn't lift what the Stop holds.
+        if event.name == "turn.started", !interrupting.contains(chat.id) { planTurnStarts(in: chat) }
         if event.name == "turn.done", let spent = event.body["spent"]?.string {
             startOver(chat, spent: spent, held: event.body["held"]?.bool == true)
         }
+        if event.name == "turn.done" { tryAgainLater(chat, after: event) }
         // On screen or not, a turn that ended by itself lets the thread's queue send its next, and
         // so does the last message it left waiting going back.
         if event.name == "turn.done" || event.name == "message.cancelled" {
@@ -670,7 +675,7 @@ extension AppModel {
         } else if let limit = conversation(for: chat).turnLimit {
             let when = chat.resumeAt.map { "It goes on at \(Limit.time($0))." } ?? "Resets at \(Limit.time(limit.resetsAt))."
             notifier.post(title: chat.title, body: "Stopped at \(agent(for: chat).agent)'s \(Limit.name(of: limit.window)). " + when, chatID: chat.id)
-        } else if event.body["stopReason"]?.string != "interrupted",
+        } else if event.body["stopReason"]?.string != "interrupted", chat.retryAt == nil,
                   // A thread still working, on the messages its turn left waiting or its queue's
                   // next, isn't finished: Finished comes when the last one ends.
                   conversations[chat.id]?.running != true {

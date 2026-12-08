@@ -76,6 +76,10 @@ final class Chat {
     var quitMidTurn: Bool = false
     /// A limit stopped its turn and the thread waits for it: when the limit resets it goes on.
     var resumeAt: Date?
+    /// How many times in a row a turn of its has been tried again after the connection to its agent
+    /// failed it; with `resumeAt` set, the wait is for the next try instead of a limit (K-406). Nil
+    /// once a turn ends any other way or the user writes.
+    var retries: Int?
     /// Its rays, the models its head sends workers out on, by ModelRef's stored form, picked on the
     /// model page; nil, and the head works alone. It took the place of K-193's `workers`, agents by
     /// id, which name no model and were let go with it.

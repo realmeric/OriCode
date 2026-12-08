@@ -451,6 +451,8 @@ final class AppModel {
     var peekTask: Task<Void, Never>?
     /// The wait for the soonest session limit to reset, when a thread it stopped goes on.
     var resumeTask: Task<Void, Never>?
+    /// The wait before each try at a turn the network ended, longer each time; a test's are short.
+    @ObservationIgnored var retryWaits: [TimeInterval] = [30, 120, 480]
     private var booted = false
     /// The old threads' titles have been asked for, which happens once a launch.
     @ObservationIgnored private var titlesAsked = false

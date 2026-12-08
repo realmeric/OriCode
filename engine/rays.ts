@@ -17,7 +17,7 @@ import { answerAsk, askApp, claimLock, finishMerge, listThreads, loaded, longest
 import { version } from "./version.ts";
 import { speaksFor } from "./refusals.ts";
 import { signingNow } from "./sshagent.ts";
-import { emit, event, log, tap, untap } from "./wire.ts";
+import { emit, event, log, lostConnection, tap, untap } from "./wire.ts";
 
 // Rays: a thread's head and the workers it sends out. The head is the thread's own session, and a
 // worker is a session on any wired agent that the app has no thread for, started through the same
@@ -137,13 +137,11 @@ export function goesOn(
     // A little past the reset, for a Mac whose clock runs ahead of the agent's.
     return { on: "limit", at: Math.max(resetsAt, now) + 20_000 };
   }
-  if (!ended.error || !(ended.retried || unreachable.test(ended.error))) return null;
+  if (!ended.error || !(ended.retried || lostConnection(ended.error))) return null;
   if (ended.offline && now - ended.offline.since >= 3_600_000) return null;
   return { on: "connection", at: now + offlineWaits[Math.min(ended.offline?.tries ?? 0, offlineWaits.length - 1)]! };
 }
 
-/// The words a failed request's error has when the network is what failed.
-const unreachable = /connection|network|timed? ?out|ECONN|ENOTFOUND|EAI_AGAIN|ENETUNREACH|socket|fetch failed|disconnected|offline/i;
 const offlineWaits = [30_000, 60_000, 120_000, 300_000, 600_000];
 
 /// The session limit, the weekly limit, as the app names them.

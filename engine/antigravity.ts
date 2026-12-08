@@ -8,7 +8,7 @@ import { agentEnvironment } from "./acp.ts";
 import { hunks, toolView, type Hunk, type View } from "./acp-map.ts";
 import { runSettled } from "./child.ts";
 import { lastLine } from "./shell.ts";
-import { event, log } from "./wire.ts";
+import { event, failed, log } from "./wire.ts";
 
 // A thread on Antigravity, through the user's own `agy` in print mode with stream-json both ways:
 // one agy a thread, started with the thread's mode and model, a turn for each user line written
@@ -394,7 +394,7 @@ export class AntigravitySession {
   private fail(message: string): void {
     if (this.errored) return;
     this.errored = true;
-    event("error", { threadId: this.id, message });
+    failed(this.id, message);
   }
 
   private finish(reason: string, usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }): void {

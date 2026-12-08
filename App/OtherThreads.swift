@@ -303,7 +303,7 @@ extension AppModel {
             return "waiting on the user"
         }
         if conversation?.working == true { return "working" }
-        if chat.resumeAt != nil { return "waiting for a limit to reset" }
+        if chat.resumeAt != nil { return chat.retries == nil ? "waiting for a limit to reset" : "working" }
         if chat.queuedAt != nil { return "queued" }
         return works(chat) ? "working" : "idle"
     }

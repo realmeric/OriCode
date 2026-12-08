@@ -18,13 +18,14 @@ extension AppModel {
     }
 
     /// A thread a limit stopped has gone on at the reset: a run task it works no longer waits, and
-    /// the thread that opened it, its owner for a task, hears that it went on.
-    func wentOn(_ chat: Chat) {
+    /// the thread that opened it, its owner for a task, hears that it went on, unless `telling` is
+    /// false for a wait it was never told of.
+    func wentOn(_ chat: Chat, telling: Bool = true) {
         for task in projects.flatMap(\.tasks) where task.thread == chat.id && task.owner != nil && task.state == "working" {
             task.note = ""
             task.updatedAt = .now
         }
-        guard let opener = chat.openedBy.flatMap(self.chat(withID:)) else { return }
+        guard telling, let opener = chat.openedBy.flatMap(self.chat(withID:)) else { return }
         conversation(for: opener).threadAct(ThreadAct(act: .wentOn, by: false, thread: chat.id, title: chat.title, reason: ""))
     }
 
@@ -136,9 +137,10 @@ extension AppModel {
                 if conversation.endedByItself, !stopped {
                     continue
                 } else if !stopped, !byUser, let resumeAt = conversation.chat.resumeAt {
-                    // A limit stopped it and it goes on by itself at the reset, so it still works,
-                    // and its owner hears once it has gone on (resumeDue).
-                    task.note = "Limit · \(Limit.time(resumeAt))"
+                    // A limit stopped it and it goes on by itself at the reset, or the network did
+                    // and it tries again, so it still works, and its owner hears once it has gone
+                    // on (resumeDue).
+                    task.note = "\(conversation.chat.retries == nil ? "Limit" : "Trying again") · \(Limit.time(resumeAt))"
                     task.updatedAt = .now
                     save()
                     continue
@@ -304,7 +306,9 @@ extension AppModel {
     }
 
     /// A thread starts a turn: a run task it was stuck on is taken up again, so the user writing
-    /// into a stopped task's thread finishes it, and a stopped owner's plan goes on.
+    /// into a stopped task's thread finishes it, and a stopped owner's plan goes on. Called as a
+    /// send starts one and as any turn is heard to start, a message it took up after its turn, a
+    /// new session or a quit's pickup, which no send started.
     func planTurnStarts(in chat: Chat) {
         stoppedByUser.remove(chat.id)
         for task in projects.flatMap(\.tasks) where task.thread == chat.id && task.owner != nil && task.owner != chat.id && task.state == "stuck" {

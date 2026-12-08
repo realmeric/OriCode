@@ -13,7 +13,7 @@ import { replied } from "./sessions.ts";
 import { lastLine } from "./shell.ts";
 import { passed, type Usage } from "./usage.ts";
 import { version } from "./version.ts";
-import { event, log } from "./wire.ts";
+import { event, failed, log } from "./wire.ts";
 
 // A thread on Codex, through the user's own `codex app-server`: JSON-RPC over newline-delimited
 // JSON on its stdin and stdout, one process per thread. The server leaves "jsonrpc" off its
@@ -447,7 +447,7 @@ export class CodexSession implements Session {
   private fail(message: string): void {
     if (this.errored) return;
     this.errored = true;
-    event("error", { threadId: this.id, message });
+    failed(this.id, message);
   }
 
   private finish(turn: number, reason: string): void {

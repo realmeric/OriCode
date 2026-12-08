@@ -9,7 +9,7 @@ import { byMode, asks as registry, client, toolsServer } from "./provider.ts";
 import { lastLine } from "./shell.ts";
 import { sshAgent } from "./sshagent.ts";
 import { version } from "./version.ts";
-import { event, log } from "./wire.ts";
+import { event, failed, log } from "./wire.ts";
 
 // A thread on an agent that speaks the Agent Client Protocol, v1: Cursor, Copilot, OpenCode, Grok
 // Build, Devin. The engine runs the agent's own binary and talks JSON-RPC to it over the same
@@ -567,7 +567,7 @@ export class AcpSession {
   private fail(message: string): void {
     if (this.errored) return;
     this.errored = true;
-    event("error", { threadId: this.id, message });
+    failed(this.id, message);
   }
 
   private finish(turn: number, reason: string, usage?: Record<string, number | null>): void {

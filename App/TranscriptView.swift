@@ -165,6 +165,12 @@ struct TranscriptView: View {
                         .foregroundStyle(Ink.secondary)
                         .padding(.top, 14)
                         .transition(.opacity)
+                } else if let retryAt = conversation.chat.retryAt, !conversation.running {
+                    Text("Trying again at \(Limit.time(retryAt))")
+                        .font(Type.secondary)
+                        .foregroundStyle(Ink.secondary)
+                        .padding(.top, 14)
+                        .transition(.opacity)
                 }
                 Color.clear
                     .frame(height: 24)
@@ -544,7 +550,7 @@ struct TranscriptView: View {
                 item: item, cwd: cwd, thread: conversation.chat.id, listening: listening,
                 live: conversation.running && item.id == conversation.items.last?.id,
                 limitCard: item.id == lastLimit,
-                resumes: conversation.resumeAt != nil && item.id == lastLimit,
+                resumes: conversation.resumeAt != nil && conversation.chat.retries == nil && item.id == lastLimit,
                 waiting: conversation.waiting.contains { $0.id == item.id },
                 stream: item.id == streaming ? conversation.live : nil, water: water)
         case .run(let items):
