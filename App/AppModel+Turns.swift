@@ -344,6 +344,8 @@ extension AppModel {
         if workflows(of: chat) { params["workflows"] = true }
         // Off, the engine offers the agent no tools for the Mac at all.
         if MacAccess.isOn { params["mac"] = true }
+        // Said of what its threads ask: the engine tells the agent it answers first only while it does.
+        if Self.openersAnswer { params["answersFirst"] = true }
         // A worker a limit stops goes on at the reset as a thread does, unless Settings says not.
         if !Limit.goesOn { params["goOn"] = false }
         // A message from another thread says which, so the session can answer it.

@@ -129,7 +129,7 @@ test("a head starts workers on Codex and OpenCode, reads their status and result
   assert.equal(init.protocolVersion, "2025-06-18");
   assert.deepEqual(
     (await mcp(url, "tools/list")).tools.map((tool: { name: string }) => tool.name),
-    ["list_agents", "start_worker", "worker_status", "worker_result", "message_worker", "stop_worker", "merge_worker", "open_thread", "message_thread", "wait_thread", "answer_ask", "stop_thread", "merge_thread", "finish_merge", "suggest_thread", "list_threads", "read_thread", "read_plan", "add_tasks", "claim_task", "update_task", "wait_plan", ...menuTools.map((tool) => tool.name)],
+    ["list_agents", "start_worker", "worker_status", "worker_result", "message_worker", "stop_worker", "merge_worker", "open_thread", "message_thread", "wait_thread", "stop_thread", "merge_thread", "finish_merge", "suggest_thread", "list_threads", "read_thread", "read_plan", "add_tasks", "claim_task", "update_task", "wait_plan", ...menuTools.map((tool) => tool.name)],
   );
 
   const from = engine.lines.length;
@@ -445,10 +445,13 @@ test("a Claude head gets the tools as an HTTP server loaded with its prompt, all
   assert.deepEqual(launched[0].systemPrompt, { type: "preset", preset: "claude_code", append: `${drawing}\n\nYour rays.` });
   const allowed = await launched[0].canUseTool("mcp__oricode__start_worker", { agent: "codex" }, { signal: new AbortController().signal, toolUseID: "c1" });
   assert.deepEqual(allowed, { behavior: "allow", updatedInput: { agent: "codex" } });
+  // The five that only read are allowed by name in every mode, Auto's check included, and nothing that acts is.
+  assert.deepEqual(launched[0].allowedTools, ["mcp__oricode__wait_thread", "mcp__oricode__wait_plan", "mcp__oricode__list_threads", "mcp__oricode__read_thread", "mcp__oricode__read_plan"]);
   thread.close();
   await thread.send({ threadId: "k193-claude", cwd, text: "Again", permissionMode: "default" });
   assert.equal(launched.length, 2);
   assert.equal(launched[1].mcpServers, undefined);
+  assert.equal(launched[1].allowedTools, undefined);
   assert.deepEqual(launched[1].systemPrompt, { type: "preset", preset: "claude_code", append: drawing });
   thread.close();
 });

@@ -7,7 +7,9 @@ import Foundation
 /// from the top to the user. The asking thread's card says who has it, and the user can answer it
 /// there all the same. An ask still with a thread when that thread's turn ends goes up by itself,
 /// and so does one it hasn't read in a wait_thread within `holdLimits.unread`, or answered within
-/// `holdLimits.unanswered` of reading it. Settings › Agents can send every ask straight to the user.
+/// `holdLimits.unanswered` of reading it, and one sent up that way starts the minute after which its
+/// opener is woken as for any ask waiting on the user. Settings › Agents can send every ask straight
+/// to the user.
 extension AppModel {
     nonisolated static let openersAnswerKey = "openersAnswer"
 
@@ -94,6 +96,7 @@ extension AppModel {
             ? "Not answered within \(Self.words(for: holdLimits.unanswered)) of being read"
             : "Not taken up within \(Self.words(for: holdLimits.unread))"
         pass(waiting.ask, of: waiting.holder, from: holder, reason: reason)
+        timeAsk(requestId, in: waiting.holder)
     }
 
     static func words(for limit: Duration) -> String {
@@ -327,6 +330,7 @@ extension AppModel {
     func passHeld(by chat: Chat) {
         for waiting in asksHeld(by: chat.id) where !interrupting.contains(waiting.holder.id) {
             pass(waiting.ask, of: waiting.holder, from: chat, reason: "Its turn ended before it answered")
+            timeAsk(waiting.ask.requestId, in: waiting.holder)
         }
     }
 }

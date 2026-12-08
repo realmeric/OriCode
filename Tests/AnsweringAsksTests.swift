@@ -128,6 +128,8 @@ final class AnsweringAsksTests {
 
         let passed = try model.answerAsk(["ask": "c1", "answer": "pass", "reason": "Accept edits can't run a command."], from: lead.id)
         #expect(passed["passedTo"]?.string == "the user")
+        // The lead sent it up itself, so it needs no wake to learn the ask waits on the user.
+        #expect(model.askWakes["c1"] == nil)
         let queue = model.waitingAsks
         #expect(queue.map(\.id) == ["c1"])
         #expect(queue.first?.ask.passes == [PendingAsk.Pass(by: "Lead", to: nil, reason: "Accept edits can't run a command.")])
@@ -262,6 +264,8 @@ final class AnsweringAsksTests {
         try await Task.sleep(for: .milliseconds(400))
         #expect(model.askHolders["c5"] == nil)
         #expect(model.waitingAsks.first { $0.id == "c5" }?.ask.passes.first?.reason == "Not taken up within 0 seconds")
+        // Left unread, it waits on the user without the lead knowing: its minute starts now.
+        #expect(model.askWakes["c5"] != nil)
         // Read in a wait_thread, the clock starts again for the answer.
         ask("c6", in: child, tool: "Bash", input: ["command": "ls"], model: model)
         model.heldAskRead("c6")
@@ -275,6 +279,13 @@ final class AnsweringAsksTests {
         #expect(model.holdDeadlines.isEmpty)
         turnEnds(lead, in: model)
         #expect(lines(lead, in: model).filter { $0.contains("sum.py") } == ["Allowed Rename · Edit sum.py · Its worktree."])
+    }
+
+    @Test func aSendTellsTheEngineThreadsAnswerFirstOnlyWhileItIsOn() throws {
+        let (model, lead, _) = try model()
+        #expect(model.sendParams(in: lead, text: "hi", images: [])["answersFirst"] == true)
+        UserDefaults.standard.set(false, forKey: AppModel.openersAnswerKey)
+        #expect(model.sendParams(in: lead, text: "hi", images: [])["answersFirst"] == nil)
     }
 
     @Test func aLeadWaitingOnAnAskOfItsOwnCantAnswerAnother() throws {
@@ -293,6 +304,7 @@ final class AnsweringAsksTests {
         model.turnEnded(lead.id)
         #expect(model.askHolders["c9"] == nil)
         #expect(model.waitingAsks.first?.ask.passes.first?.reason == "Its turn ended before it answered")
+        #expect(model.askWakes["c9"] != nil)
     }
 
     @Test func stopOnTheLeadLeavesTheAsksOfTheThreadsItStopsToBeCancelled() throws {

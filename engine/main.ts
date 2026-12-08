@@ -15,7 +15,7 @@ import { releaseIdle, type Shown } from "./idle.ts";
 import { pi } from "./pi-provider.ts";
 import { handed } from "./handover.ts";
 import { brief, choosing, forgetMac, rayOf, raysFor, raysOf, settleMerges, usd, type Choice, type Seam } from "./rays.ts";
-import { appReplied, choosingLead, fromThread, leading, opening, reach, suggesting } from "./threads.ts";
+import { appReplied, choosingLead, fromThread, leading, opening, openingAnswerFirst, reaching, suggesting } from "./threads.ts";
 import { taskLead } from "./plan.ts";
 import { seeing } from "./mac.ts";
 import { atStart, gone, rested, working, type Place } from "./others.ts";
@@ -147,7 +147,7 @@ type Choose = { models?: string[]; unread?: string[]; keepOff?: string[]; budget
 /// has no rays; the tools for the user's threads, which every such thread has, a thread another
 /// opened included; and suggest_thread, which it is told when to call. A thread with no rays left
 /// keeps the workers it has, and can't start more.
-async function threadTools(params: SendParams & { rays?: string[]; choose?: Choose; mac?: boolean; goOn?: boolean; signs?: string }, agent: Provider, fans?: Model): Promise<Pick<SendParams, "tools" | "instructions"> & { choice?: Choice }> {
+async function threadTools(params: SendParams & { rays?: string[]; choose?: Choose; mac?: boolean; answersFirst?: boolean; goOn?: boolean; signs?: string }, agent: Provider, fans?: Model): Promise<Pick<SendParams, "tools" | "instructions"> & { choice?: Choice }> {
   const takes = agent.capabilities.workers === true;
   const picked = takes ? (params.rays ?? []).map(rayOf).filter((ray) => providers.has(ray.agent)) : [];
   // Workflows, Claude Code's own, Codex's or OriCode's, hand the parts out on the rays picked, or
@@ -174,11 +174,13 @@ async function threadTools(params: SendParams & { rays?: string[]; choose?: Choo
   const told = choice ? choosing(choice.picked, choice.budget) : rays.length ? (fans ? fanning(rays) : brief(rays)) : undefined;
   // Seeing and using the Mac, while Settings › Agents has it on, is offered with the thread tools.
   const mac = takes && params.mac === true;
-  const instructions = [told, takes ? (choice ? reach : opening) : undefined, takes ? suggesting : undefined, mac ? seeing : undefined, params.signs].filter(Boolean).join("\n\n") || undefined;
+  // Threads answer first, while Settings › Agents has it on, is what its tools and its text say of asks.
+  const first = takes && params.answersFirst === true;
+  const instructions = [told, takes ? (choice ? reaching(first) : first ? openingAnswerFirst : opening) : undefined, takes ? suggesting : undefined, mac ? seeing : undefined, params.signs].filter(Boolean).join("\n\n") || undefined;
   const head = takes ? await raysFor(params.threadId, seam, watched.has(params.threadId)) : raysOf(params.threadId);
   // An agent with a system prompt of its own hears them there, so its MCP server doesn't say them
   // again (K-382); an ACP agent hears them only from the server.
-  head?.update(params.cwd, params.permissionMode, rays, agent.prompted ? "" : (instructions ?? ""), params.effort, choice, mac);
+  head?.update(params.cwd, params.permissionMode, rays, agent.prompted ? "" : (instructions ?? ""), params.effort, choice, mac, first);
   // A worker a limit stopped goes on at the reset unless Settings says threads don't.
   if (head) head.goOn = params.goOn !== false;
   // An app allowed on a Mac ask that a quit cut off is allowed before the agent calls on it again.
@@ -368,7 +370,7 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
   /// Every one of them at the thread's own level. `from` is the thread that sent the message
   /// through message_thread or open_thread, which the session is told ahead of it, `task` the
   /// task of the plan the thread works, if it does, and `place` what a thread of a project is.
-  async send({ rays, choose, mac, goOn, handover, concise, noFolder, from, task, place, ...params }: SendParams & { provider?: string; rays?: string[]; choose?: Choose; mac?: boolean; goOn?: boolean; handover?: string; concise?: boolean; noFolder?: boolean; from?: { id: string; title: string }; task?: { id: string; title: string; done?: string; run?: boolean }; place?: Place }) {
+  async send({ rays, choose, mac, answersFirst, goOn, handover, concise, noFolder, from, task, place, ...params }: SendParams & { provider?: string; rays?: string[]; choose?: Choose; mac?: boolean; answersFirst?: boolean; goOn?: boolean; handover?: string; concise?: boolean; noFolder?: boolean; from?: { id: string; title: string }; task?: { id: string; title: string; done?: string; run?: boolean }; place?: Place }) {
     const agent = provider(params.provider);
     const budget = choose?.budget ?? 0;
     if (budget > 0 && (choose?.spent ?? 0) >= budget) throw new Error(`This thread has spent its ${usd(budget)} budget. Raise it or lift it in Settings › Agents to go on.`);
@@ -378,7 +380,7 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     const own = agent.id === claude.id ? params.workflows === true : model !== undefined && !model.ultraRays && params.effort === "max";
     const fans = own ? undefined : model;
     const signs = signingNow();
-    const { choice, ...head } = await threadTools({ ...params, rays, choose, mac, goOn, signs }, agent, fans);
+    const { choice, ...head } = await threadTools({ ...params, rays, choose, mac, answersFirst, goOn, signs }, agent, fans);
     const told = agent.id === claude.id && own && params.effort !== "xhigh" ? claudeLead : fans ? lead : undefined;
     // A message into a running turn joins one that was told already.
     const running = sessions.get(params.threadId)?.isRunning;

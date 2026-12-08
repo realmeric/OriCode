@@ -16,6 +16,7 @@ export const readPlan = {
     "Read this project's plan, its latest done tasks and every one not done, and what OriCode's screen of everything running shows: other projects' tasks not done, every thread working or waiting in any project and what it's on, and every ask waiting on the user. " +
     "A task has an id, title, what done means, what it waits on, its thread, its note and its state: waiting (on tasks not done), ready, working, done or stuck. It reads and changes nothing.",
   inputSchema: { type: "object", properties: {} },
+  annotations: { readOnlyHint: true },
 };
 
 export const addTasks = {
@@ -51,13 +52,16 @@ export const addTasks = {
   },
 };
 
-export const waitPlan = {
+export const waitPlan = (answersFirst: boolean) => ({
   name: "wait_plan",
   description:
     "Wait up to five minutes for tasks you run with add_tasks' `run`, and get each that ended since you last asked: done with its thread's last reply, or stuck with why and what it holds up. Answers at once when one ended unheard. " +
-    "A done task with `merge` worked in a worktree, on `branch`: bring it in with merge_thread, or with git and a commit, since what waits on it starts only once it's in. Like wait_thread, it answers at once with `asks`. `planDone` says every task you run is done. It gives only what ended: read_plan reads the rest of the plan.",
+    "A done task with `merge` worked in a worktree, on `branch`: bring it in with merge_thread, or with git and a commit, since what waits on it starts only once it's in. " +
+    (answersFirst ? "Like wait_thread, it answers at once with `asks`. " : "") +
+    "`planDone` says every task you run is done. It gives only what ended: read_plan reads the rest of the plan.",
   inputSchema: { type: "object", properties: {} },
-};
+  annotations: { readOnlyHint: true },
+});
 
 export const claimTask = {
   name: "claim_task",
@@ -85,7 +89,7 @@ export const updateTask = {
   },
 };
 
-export const planTools = [readPlan, addTasks, claimTask, updateTask, waitPlan];
+export const planTools = (answersFirst: boolean) => [readPlan, addTasks, claimTask, updateTask, waitPlan(answersFirst)];
 
 /// The task a thread works, ahead of each message that starts one of its turns while the task
 /// isn't done, so a thread opened for a task knows it from its first word.

@@ -26,7 +26,7 @@ import { adaptive, applied, type Applied } from "./models.ts";
 import { stepsEnded, subagentTranscript } from "./follow.ts";
 import { Heads } from "./heads.ts";
 import { atStep, editTools, hold } from "./others.ts";
-import { asks, told, toolsServer, toolsTimeout, type Answer, type Grant, type SendParams, type Session } from "./provider.ts";
+import { asks, readTools, told, toolsServer, toolsTimeout, type Answer, type Grant, type SendParams, type Session } from "./provider.ts";
 import { event, log } from "./wire.ts";
 import { finalShape, journalResults, stampEnds, workflowProgress, workflowShape, type WorkflowShape } from "./workflow.ts";
 
@@ -589,6 +589,8 @@ export class Thread implements Session {
         // The tools rays.ts marks load with the prompt, so a head knows it can start workers and
         // open threads; the rest wait behind tool search.
         mcpServers: params.tools ? { [toolsServer]: { type: "http", url: params.tools, timeout: toolsTimeout } } : undefined,
+        // The tools that only read are allowed in every mode, Auto's check included.
+        allowedTools: params.tools ? readTools.map((name) => `mcp__${toolsServer}__${name}`) : undefined,
       },
     });
     this.pump(this.query);

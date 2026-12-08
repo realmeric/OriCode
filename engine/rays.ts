@@ -11,7 +11,7 @@ import type { Usage } from "./usage.ts";
 import { diffArgs, gitRun, parsePatch, top } from "./review.ts";
 import { describe } from "./thread.ts";
 import { Hands, isMacTool, macTools, Pictured } from "./mac.ts";
-import { planTools, addTasks, waitPlan } from "./plan.ts";
+import { planTools } from "./plan.ts";
 import { begin, cameIn, conflictsOf, ignoredLeft, keep, keepCommits, marked, snapshot, summary, undo, type Counted, type Merge } from "./merge.ts";
 import { answerAsk, askApp, finishMerge, listThreads, loaded, longestTurnWait, menuToolNames, menuTools, mergeThread, messageThread, mostSuggested, openThread, readThread, stopThread, suggestThread, Unanswered, UserAsks, waitThread } from "./threads.ts";
 import { version } from "./version.ts";
@@ -396,6 +396,8 @@ export class Rays {
   /// Whether Settings › Agents lets agents see and use the Mac, as the latest send said, and the
   /// thread's calls on it with the apps it was let use.
   private mac = false;
+  /// Threads answer first is on: what the threads it set going ask comes to it before the user.
+  private answersFirst = false;
   /// Settings' "Go on when a limit resets", for a worker a limit stopped.
   goOn = true;
   private hands: Hands;
@@ -445,9 +447,10 @@ export class Rays {
   /// What the thread's latest send says: where it works, in which mode, at what level, and its
   /// rays, none when it has none left, with what the head is told of them: `brief`, or what
   /// workflows on tell it.
-  update(cwd: string, mode: string, rays: Ray[], instructions = brief(rays), level?: string, choice?: Choice, mac = false): void {
+  update(cwd: string, mode: string, rays: Ray[], instructions = brief(rays), level?: string, choice?: Choice, mac = false, answersFirst = false): void {
     this.cwd = cwd;
     this.mac = mac;
+    this.answersFirst = answersFirst;
     if (!mac) this.hands.forget();
     this.mode = mode;
     this.rays = choice ? rays.filter((ray) => !choice.keepOff.includes(`${ray.agent}/${ray.model}`)) : rays;
@@ -492,9 +495,9 @@ export class Rays {
   /// search. Other agents take every tool as listed.
   private listed(): object[] {
     const own = this.choice ? tools.map((tool) => (tool.name === "start_worker" ? startChosen : tool)) : this.rays.length ? tools : [];
-    const plan = planTools.map((tool) => (tool === addTasks || tool === waitPlan ? loaded(tool) : tool));
+    const plan = planTools(this.answersFirst).map((tool) => (tool.name === "add_tasks" || tool.name === "wait_plan" ? loaded(tool) : tool));
     return [
-      ...[...own, ...(this.choice ? [changeMyModel] : []), openThread, messageThread, waitThread, answerAsk, stopThread, mergeThread].map(loaded),
+      ...[...own, ...(this.choice ? [changeMyModel] : []), openThread, messageThread, waitThread(this.answersFirst), ...(this.answersFirst ? [answerAsk] : []), stopThread, mergeThread].map(loaded),
       finishMerge,
       ...[suggestThread, listThreads, readThread].map(loaded),
       ...plan,
@@ -543,6 +546,7 @@ export class Rays {
       case "wait_thread":
         return this.wait(args);
       case "answer_ask":
+        if (!this.answersFirst) return Promise.reject(new Error("Threads answer first is off in OriCode's Settings, so what a thread you set going asks goes to the user, not to you."));
         return this.answerAsk(args);
       case "stop_thread":
         return this.act("thread.stop", args, {});

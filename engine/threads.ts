@@ -53,18 +53,24 @@ export const messageThread = {
   },
 };
 
-export const waitThread = {
+/// What each tool says of asks depends on Threads answer first in Settings › Agents (K-403): off, a
+/// thread's asks go to the user, wait_thread says so, and answer_ask isn't listed; on, they come
+/// to the thread that set it going first.
+export const waitThread = (answersFirst: boolean) => ({
   name: "wait_thread",
   description:
     "Wait up to five minutes for a thread to stop working, its turn over, any command or subagent it left running ended and any thread it set going done, and get its last reply, a long one cut with the `message` read_thread takes for the rest. One not working answers at once; one still working comes back with its state and what it still runs, so call again; one waiting on the user's answer says so. " +
-    "An ask from a thread you set going comes back at once in `asks`, whichever thread you wait on: answer it with answer_ask, then wait again. One you haven't read in a wait within 30 seconds, or answered within two minutes of reading it, goes up without you, so keep waiting while they work. " +
+    (answersFirst
+      ? "An ask from a thread you set going comes back at once in `asks`, whichever thread you wait on: answer it with answer_ask, then wait again. One you haven't read in a wait within 30 seconds, or answered within two minutes of reading it, goes up without you, so keep waiting while they work. "
+      : "An ask from a thread you set going is the user's to answer, not yours. ") +
     "`sameFiles` names up to ten files another working thread edited too, and `sameFilesMore` counts the rest: merging both will meet them.",
   inputSchema: {
     type: "object",
     properties: { thread },
     required: ["thread"],
   },
-};
+  annotations: { readOnlyHint: true },
+});
 
 export const answerAsk = {
   name: "answer_ask",
@@ -174,6 +180,7 @@ export const listThreads = {
       skip: { type: "number", description: "40 for the second forty." },
     },
   },
+  annotations: { readOnlyHint: true },
 };
 
 export const readThread = {
@@ -191,6 +198,7 @@ export const readThread = {
     },
     required: ["thread"],
   },
+  annotations: { readOnlyHint: true },
 };
 
 /// What every session with the tools is told of suggest_thread, where its agent has somewhere to
@@ -209,14 +217,20 @@ export const parts =
 /// The second half: what the tools do to the user's threads, which every session with them hears.
 /// What each thread tool does its own description says; this keeps what no one tool can: who
 /// decides, what goes to the user, and where the tools that load only when needed are (K-382).
-export const reach =
+export const reaching = (answersFirst: boolean) =>
   "Those tools are the oricode MCP server's, and with them you do to the user's other threads what the user can. You decide when to use them. " +
-  "Each open, message and stop takes a one-line reason, which both threads show the user. What a thread you set going asks comes to you before the user, in wait_thread's answer: allow what your own mode would allow, answer its questions from what you know, deny what shouldn't happen, and pass up what your mode can't allow or you aren't sure of, each with answer_ask and a reason. Ask the user first only where you aren't sure they'd want it. What the user doesn't want you to do with threads is written in the project's CLAUDE.md or AGENTS.md: keep to it. " +
-  "The same server has tools that load only when you need them, which your tool search finds by name where they aren't among yours yet: read_plan, claim_task and update_task for the plan, finish_merge, and what the user does from OriCode's menus, ⌘K and Settings, named as those name it, each with a one-line reason the user reads: rename_thread, archive_thread, restore_thread, delete_thread, pin_thread, open_beside, close_other_side, show, change_thread, change_setting, add_project, run_command and read_oricode. To have the user look at something, point at it: show the review on the file, show the file, or open_beside the thread. What loosens what guards the user is theirs to allow, and OriCode asks them; tightening is yours.";
+  "Each open, message and stop takes a one-line reason, which both threads show the user. " +
+  (answersFirst
+    ? "What a thread you set going asks comes to you before the user, in wait_thread's answer: allow what your own mode would allow, answer its questions from what you know, deny what shouldn't happen, and pass up what your mode can't allow or you aren't sure of, each with answer_ask and a reason. "
+    : "What a thread you set going asks goes to the user, not to you, and it waits on them: wait_thread says so, and once your turn is over OriCode wakes you if it still waits after a minute. Don't wait in wait_thread for an ask to come to you. ") +
+  "Ask the user first only where you aren't sure they'd want it. What the user doesn't want you to do with threads is written in the project's CLAUDE.md or AGENTS.md: keep to it. " +
+  "The same server has tools that load only when you need them, which your tool search finds by name where they aren't among yours yet: read_plan, claim_task and update_task for the plan, finish_merge, and what the user does from OriCode's menus, ⌘K and Settings, named as those name it, each with a one-line reason the user reads: rename_thread, archive_thread, restore_thread, delete_thread, pin_thread, open_beside, close_other_side, show, change_thread, change_setting, add_project and run_command, and read_oricode, which takes none. To have the user look at something, point at it: show the review on the file, show the file, or open_beside the thread. What loosens what guards the user is theirs to allow, and OriCode asks them; tightening is yours.";
 
 /// What every session with the tools is told of them, where its agent has somewhere to hear it:
-/// that it decides, asks where it isn't sure, and keeps to the project's instruction file.
-export const opening = `${parts}${reach}`;
+/// that it decides, asks where it isn't sure, and keeps to the project's instruction file. `opening`
+/// is it with Threads answer first off, `openingAnswerFirst` with it on.
+export const opening = `${parts}${reaching(false)}`;
+export const openingAnswerFirst = `${parts}${reaching(true)}`;
 
 /// What goes ahead of each message to a thread on an agent other than Claude Code, since Codex
 /// weighed `opening` below its own habit of doing every part itself: told only in its developer

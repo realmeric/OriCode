@@ -86,6 +86,11 @@ export const client = "oricode";
 export const toolsServer = "oricode";
 export const toolsTimeout = 600_000;
 
+/// The tools of that server that read and change nothing, which Claude Code runs without asking
+/// in every permission mode, Auto's own check included, which had denied them. Nothing that acts
+/// is on it.
+export const readTools = ["wait_thread", "wait_plan", "list_threads", "read_thread", "read_plan"];
+
 export type Command = { name: string; description: string; argumentHint: string };
 
 /// What a thread talks to: one agent's session, its CLI started by the first send and resumed

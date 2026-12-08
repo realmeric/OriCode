@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { told } from "../provider.ts";
-import { fromThread, leading, menuTools, mostSuggested, opening, suggesting } from "../threads.ts";
+import { readTools, told } from "../provider.ts";
+import { fromThread, leading, menuTools, mostSuggested, opening, openingAnswerFirst, suggesting } from "../threads.ts";
 import { engineWith, sandbox } from "./engine.ts";
 
 async function mcp(url: string, method: string, params: object = {}): Promise<any> {
@@ -56,10 +56,10 @@ test("a thread with no rays has the thread tools alone, is told it decides, and 
   // Claude Code loads the thread tools and the plan's add_tasks and wait_plan with its prompt, the rest behind tool search.
   assert.deepEqual(
     tools.filter((tool: { _meta?: object }) => tool._meta).map((tool: { name: string }) => tool.name),
-    ["open_thread", "message_thread", "wait_thread", "answer_ask", "stop_thread", "merge_thread", "suggest_thread", "list_threads", "read_thread", "add_tasks", "wait_plan"],
+    ["open_thread", "message_thread", "wait_thread", "stop_thread", "merge_thread", "suggest_thread", "list_threads", "read_thread", "add_tasks", "wait_plan"],
   );
   assert.deepEqual(tools[0]._meta, { "anthropic/alwaysLoad": true });
-  assert.deepEqual(tools.map((tool: { name: string }) => tool.name), ["open_thread", "message_thread", "wait_thread", "answer_ask", "stop_thread", "merge_thread", "finish_merge", "suggest_thread", "list_threads", "read_thread", "read_plan", "add_tasks", "claim_task", "update_task", "wait_plan", ...menuTools.map((tool) => tool.name)]);
+  assert.deepEqual(tools.map((tool: { name: string }) => tool.name), ["open_thread", "message_thread", "wait_thread", "stop_thread", "merge_thread", "finish_merge", "suggest_thread", "list_threads", "read_thread", "read_plan", "add_tasks", "claim_task", "update_task", "wait_plan", ...menuTools.map((tool) => tool.name)]);
   assert.match(tools[0].description, /when you judge the work wants it/);
   assert.doesNotMatch(tools[0].description, /asked|own words/);
   assert.deepEqual(tools[0].inputSchema.required, ["title", "message", "reason"]);
@@ -153,7 +153,7 @@ test("a thread another opened has every thread tool, and a message from a thread
   await turn("child", { from: { id: "PARENT-1", title: "Sums" } });
   await turn("child", { text: "and you?" });
   const [child] = await starts();
-  assert.deepEqual((await mcp(child.config["mcp_servers.oricode"].url, "tools/list")).tools.map((tool: { name: string }) => tool.name).slice(0, 5), ["open_thread", "message_thread", "wait_thread", "answer_ask", "stop_thread"]);
+  assert.deepEqual((await mcp(child.config["mcp_servers.oricode"].url, "tools/list")).tools.map((tool: { name: string }) => tool.name).slice(0, 4), ["open_thread", "message_thread", "wait_thread", "stop_thread"]);
   assert.equal(child.developerInstructions, told(`${opening}\n\n${suggesting}`));
   const [first, second] = await logged("turn/start");
   // Codex hears the lead on parts ahead of each message, then who sent it.
@@ -221,12 +221,12 @@ test("every menu tool goes to the app with only what its schema requires, and on
 
 test("answer_ask goes to the app with the ask, what to do with it and the reason, and the app's answer is the tool's", async (t) => {
   const { engine, turn, starts } = await codex(t);
-  await turn("parent");
+  await turn("parent", { answersFirst: true });
   const url: string = (await starts())[0].config["mcp_servers.oricode"].url;
   const tool = (await mcp(url, "tools/list")).tools.find((listed: { name: string }) => listed.name === "answer_ask");
   assert.deepEqual(tool.inputSchema.required, ["ask", "answer", "reason"]);
   assert.match(tool.description, /only what your own permission mode would have done without asking the user/);
-  assert.match(opening, /pass up what your mode can't allow or you aren't sure of/);
+  assert.match(openingAnswerFirst, /pass up what your mode can't allow or you aren't sure of/);
   const answered = async (args: object, answer: object) => {
     const from = engine.lines.length;
     const calling = call(url, "answer_ask", args);
@@ -302,5 +302,39 @@ test("a thread lists the others and reads one through the app", async (t) => {
 
   // Reading starts no turn and reaches no thread but through the app's answer.
   assert.equal(engine.lines.slice(from).some((line) => ["turn.started", "thread.open", "thread.suggested"].includes(line.event)), false);
+  await engine.end();
+});
+
+test("with Threads answer first off a thread is told its threads' asks go to the user and has no answer_ask; on, they come to it first", async (t) => {
+  const { engine, turn, starts } = await codex(t);
+  await turn("off");
+  await turn("on", { answersFirst: true });
+  const [off, on] = await starts();
+  const listed = async (started: { config: Record<string, { url: string }> }) => (await mcp(started.config["mcp_servers.oricode"].url, "tools/list")).tools as { name: string; description: string }[];
+  const [own, answering] = [await listed(off), await listed(on)];
+  assert.equal(off.developerInstructions, told(`${opening}\n\n${suggesting}`));
+  assert.equal(on.developerInstructions, told(`${openingAnswerFirst}\n\n${suggesting}`));
+  assert.match(opening, /What a thread you set going asks goes to the user, not to you, and it waits on them: wait_thread says so, and once your turn is over OriCode wakes you if it still waits after a minute\./);
+  assert.doesNotMatch(opening, /comes to you before the user|answer_ask/);
+  assert.match(openingAnswerFirst, /What a thread you set going asks comes to you before the user, in wait_thread's answer/);
+  assert.doesNotMatch(openingAnswerFirst, /goes to the user, not to you/);
+  // read_oricode takes no reason, whichever way.
+  for (const text of [opening, openingAnswerFirst]) assert.match(text, /add_project and run_command, and read_oricode, which takes none\./);
+  assert.equal(own.some((tool) => tool.name === "answer_ask"), false);
+  assert.equal(answering.some((tool) => tool.name === "answer_ask"), true);
+  const described = (list: { name: string; description: string }[], name: string) => list.find((tool) => tool.name === name)!.description;
+  assert.match(described(own, "wait_thread"), /is the user's to answer, not yours/);
+  assert.doesNotMatch(described(own, "wait_thread"), /answer_ask|`asks`/);
+  assert.match(described(answering, "wait_thread"), /comes back at once in `asks`.*answer it with answer_ask/);
+  assert.doesNotMatch(described(own, "wait_plan"), /`asks`/);
+  assert.match(described(answering, "wait_plan"), /answers at once with `asks`/);
+  // The five that only read are marked so, which Plan mode needs beside the allow list; nothing that acts is.
+  const marked = (answering as unknown as { name: string; annotations?: { readOnlyHint?: boolean } }[]).filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
+  for (const name of readTools) assert.equal(marked.includes(name), true, name);
+  for (const name of ["open_thread", "message_thread", "answer_ask", "stop_thread", "merge_thread", "finish_merge", "add_tasks", "claim_task", "update_task", "change_thread", "change_setting", "run_command"]) assert.equal(marked.includes(name), false, name);
+  // Called all the same, it says why, and the app hears nothing.
+  const from = engine.lines.length;
+  assert.match((await call(off.config["mcp_servers.oricode"].url, "answer_ask", { ask: "r1", answer: "deny", reason: "x" })).error, /Threads answer first is off/);
+  assert.equal(engine.lines.slice(from).some((line) => line.requestId), false);
   await engine.end();
 });
