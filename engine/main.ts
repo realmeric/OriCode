@@ -26,7 +26,7 @@ import { describe, sessionTitle } from "./thread.ts";
 import { addWorktree, branch, branches, changedSince, create, previous, pull, push, remote, removeWorktree, switchTo, worktreeLoss } from "./git.ts";
 import { commentsIn, reviewLead, applyPatch, commitAll, commitReviewed, restore, unrestore, workingDiff, type IndexEntry } from "./review.ts";
 import { addMcpServer, mcpServers, removeMcpServer } from "./mcp.ts";
-import { folderCommit, unchanged } from "./merge.ts";
+import { folderCommit, landed, unchanged } from "./merge.ts";
 import { failureLog, mergePull, openPull, pullOf } from "./pr.ts";
 import { Follow, followSteps } from "./follow.ts";
 import { claudeCode, sessionEvents, sessionsIn } from "./sessions.ts";
@@ -627,6 +627,11 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
 
   async "worktree.unchanged"({ path, branch: branchName }: { path: string; branch: string }) {
     return { unchanged: await unchanged(path, branchName) };
+  },
+
+  /// Whether a plan's task's work came into its owner's folder by git, not by merge_thread.
+  async "worktree.landed"({ path, branch: branchName, folder }: { path: string; branch: string; folder: string }) {
+    return { landed: await landed(path, branchName, folder) };
   },
 
   async "worktree.remove"({ cwd, path, branch: branchName }: { cwd: string; path: string; branch: string }) {

@@ -309,18 +309,40 @@ extension AppModel {
             task.state = state!
             // A thread that ends a task nobody had taken has worked it.
             if task.thread == nil { task.thread = asking.id }
-            if task.owner != nil { task.heard = false }
+            // Its owner, which changed it, has nothing to hear.
+            if task.owner != nil { task.heard = task.owner == asking.id }
         case "ready":
-            task.state = "open"
-            task.thread = nil
-            task.unmerged = false
+            setReady(task)
         default:
             break
         }
         task.updatedAt = .now
         save()
         if task.owner != nil { planChanged(task) }
-        return taskJSON(task, in: ProjectPlan(project), for: asking)
+        let answer = taskJSON(task, in: ProjectPlan(project), for: asking)
+        guard state == "done", let held = heldOnBranch(task, for: asking), case .object(var json) = answer else { return answer }
+        json["held"] = .string(held)
+        return .object(json)
+    }
+
+    /// Ready again: a task its plan runs keeps the thread that worked it, but its owner, and goes
+    /// back to it once it can start, while that thread is there; any other task is free for any thread.
+    func setReady(_ task: PlanTask) {
+        task.state = "open"
+        if task.owner == nil || task.thread == task.owner || task.thread.flatMap(chat(withID:)) == nil { task.thread = nil }
+        task.unmerged = false
+    }
+
+    /// What a task done by hand holds back until its branch is in its owner's folder, or nil.
+    private func heldOnBranch(_ task: PlanTask, for asking: Chat) -> String? {
+        guard task.unmerged, let owner = task.owner, let branch = task.thread.flatMap(chat(withID:))?.worktreeBranch else { return nil }
+        let waiting = dependents(of: task).map(\.name)
+        guard !waiting.isEmpty else { return nil }
+        let waits = "\(waiting.joined(separator: " and ")) \(waiting.count == 1 ? "waits" : "wait")"
+        guard owner != asking.id else {
+            return "\(task.name)'s work is on \(branch), in its thread's worktree, so \(waits) until it's in your folder: bring it in with merge_thread, or with git and a commit."
+        }
+        return "\(task.name)'s work is on \(branch), so \(waits) until \(chat(withID: owner)?.title ?? "the thread that runs the plan") brings it into its folder."
     }
 
     /// Why a title or what done means is too long to be told with every message, or nil.
@@ -410,12 +432,10 @@ extension AppModel {
     }
 
     /// Reopen: ready again for any thread, or waiting on what it waits on. A task its plan runs
-    /// starts again in a new thread once it's ready.
+    /// goes back to its thread once it's ready, or to a new one when that thread is gone.
     func reopenTask(_ task: PlanTask) {
-        task.state = "open"
-        task.thread = nil
+        setReady(task)
         task.note = ""
-        task.unmerged = false
         task.updatedAt = .now
         save()
         if task.owner != nil { runPlans() }

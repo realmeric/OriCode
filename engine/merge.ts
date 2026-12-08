@@ -83,6 +83,52 @@ export async function unchanged(path: string, branch: string): Promise<boolean> 
   return (await snapshot(root)) === (started || (await gitRun(root, ["rev-parse", "HEAD^{tree}"])).trim());
 }
 
+/// Where a branch's work starts, for a merge of it into HEAD. A worktree started with its
+/// opener's folder merges against that folder as it was, which HEAD's merge base would take for
+/// edits on both sides; while the branch still grows from the HEAD it started on.
+async function mergeBase(root: string, branch: string, tip: string): Promise<string> {
+  const started = (await gitRun(root, ["rev-parse", "--verify", "-q", `${baseRef(branch)}^{commit}`]).catch(() => "")).trim();
+  const from = started && (await gitRun(root, ["merge-base", "--is-ancestor", `${started}^`, tip]).then(() => true, () => false)) ? started : "";
+  return from || (await gitRun(root, ["merge-base", "HEAD", tip])).trim();
+}
+
+/// Whether a thread's work is all in `folder`'s HEAD, however it came there: nothing of its own
+/// is left uncommitted in its worktree, and its branch was merged or fast-forwarded into HEAD, or
+/// its commits were cherry-picked, rebased or squashed onto it, so that bringing the branch in
+/// again would change nothing.
+export async function landed(path: string, branch: string, folder: string): Promise<boolean> {
+  if (await ownUncommitted(await top(path), branch)) return false;
+  const root = await top(folder);
+  const tip = (await gitRun(root, ["rev-parse", "--verify", `${branch}^{commit}`])).trim();
+  if (await gitRun(root, ["merge-base", "--is-ancestor", tip, "HEAD"]).then(() => true, () => false)) return true;
+  const head = (await gitRun(root, ["rev-parse", "HEAD^{tree}"])).trim();
+  // Where it started from its opener's folder, and HEAD's own merge base, for a branch that left
+  // its opener's edits uncommitted and a HEAD that has committed them since.
+  const bases = new Set([await mergeBase(root, branch, tip), (await gitRun(root, ["merge-base", "HEAD", tip]).catch(() => "")).trim()]);
+  for (const base of [...bases].filter(Boolean)) {
+    // Each of its commits has its like on HEAD, though HEAD has changed the same lines since.
+    const cherry = (await gitRun(root, ["cherry", "HEAD", tip, base])).split("\n").filter(Boolean);
+    if (cherry.length && cherry.every((line) => line.startsWith("-"))) return true;
+    // A conflict exits 1, and is work HEAD hasn't got.
+    const merged = await gitRun(root, ["merge-tree", "--write-tree", `--merge-base=${base}`, "HEAD", tip]).catch(() => "");
+    if (merged.split("\n")[0].trim() === head) return true;
+  }
+  return false;
+}
+
+/// Whether a worktree has uncommitted work of its thread's own: what differs from its HEAD, but
+/// for its opener's uncommitted edits it started with, which a thread may leave as they came.
+async function ownUncommitted(worktree: string, branch: string): Promise<boolean> {
+  const now = await snapshot(worktree);
+  const head = (await gitRun(worktree, ["rev-parse", "HEAD^{tree}"])).trim();
+  if (now === head) return false;
+  const started = (await gitRun(worktree, ["rev-parse", "--verify", "-q", `${baseRef(branch)}^{tree}`]).catch(() => "")).trim();
+  if (!started) return true;
+  const changed = async (from: string) => (await gitRun(worktree, ["diff", "--name-only", "-z", "--no-renames", from, now])).split("\0").filter(Boolean);
+  const fromStart = new Set(await changed(started));
+  return (await changed(head)).some((path) => fromStart.has(path));
+}
+
 /// Merges `branch` into the folder `folder` is in. Throws, having written nothing, when git
 /// can't merge at all.
 export async function begin(folder: string, branch: string, label: string): Promise<Merge> {
@@ -90,12 +136,7 @@ export async function begin(folder: string, branch: string, label: string): Prom
   const head = await gitRun(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).catch(() => "");
   if (!head.trim()) throw new Error("This folder's repository has no commit yet, so nothing can be merged into it.");
   const tip = (await gitRun(root, ["rev-parse", "--verify", `${branch}^{commit}`])).trim();
-  // A worktree started with its opener's folder merges against that folder as it was, which
-  // HEAD's merge base would take for edits on both sides; while the branch still grows from the
-  // HEAD it started on.
-  const started = (await gitRun(root, ["rev-parse", "--verify", "-q", `${baseRef(branch)}^{commit}`]).catch(() => "")).trim();
-  const from = started && (await gitRun(root, ["merge-base", "--is-ancestor", `${started}^`, tip]).then(() => true, () => false)) ? started : "";
-  const base = from || (await gitRun(root, ["merge-base", "HEAD", tip])).trim();
+  const base = await mergeBase(root, branch, tip);
   const ours = await snapshot(root);
   const args = ["merge-tree", "--write-tree", "--name-only", "-z", `--merge-base=${base}`, ours, tip];
   const { stdout, stderr, error } = await runSettled("git", args, { cwd: root, env: { ...process.env, ...sshAgent(), GIT_TERMINAL_PROMPT: "0" }, timeout: gitDeadline(args), maxBuffer: 32 * 1024 * 1024 });

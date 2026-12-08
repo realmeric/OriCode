@@ -9,7 +9,8 @@ import SwiftData
 /// stopped or failed, the task is stuck, and what waits on it doesn't start. The owner hears each
 /// end in wait_plan, or in a message when it isn't working. Nothing polls: the plan moves when a
 /// turn ends, a task changes, a merge comes in, a turn starts, a thread is deleted or the engine
-/// is ready again; while it's gone, nothing starts and nobody is told.
+/// is ready again; while it's gone, nothing starts and nobody is told. Work its owner brings in
+/// with git counts as merged, looked for at its plan calls and the end of its turns (landWork).
 extension AppModel {
     /// The tasks a thread runs, in every project.
     func runTasks(of owner: UUID) -> [PlanTask] {
@@ -27,15 +28,16 @@ extension AppModel {
         conversation(for: opener).threadAct(ThreadAct(act: .wentOn, by: false, thread: chat.id, title: chat.title, reason: ""))
     }
 
-    /// Whether a task its plan runs can start now, by what it waits on: each done, its thread's
-    /// turn over and its work, from a worktree, merged.
+    /// Whether a task its plan runs can start now, by what it waits on: each done and its work,
+    /// from a worktree, merged. One done by hand counts at once, its thread at work or not. A task
+    /// that goes back to its thread waits for that thread's turn to end.
     func startable(_ task: PlanTask) -> Bool {
-        guard let project = task.project, task.owner != nil, task.state == "open", !startingTasks.contains(task.id) else { return false }
+        guard let project = task.project, task.owner != nil, task.state == "open", !startingTasks.contains(task.id),
+              task.thread.map({ conversations[$0]?.running != true }) ?? true
+        else { return false }
         let plan = ProjectPlan(project)
         guard plan.state(of: task) == .ready else { return false }
-        return task.waitsOn.compactMap { number in plan.tasks.first { $0.number == number } }.allSatisfy { waited in
-            !waited.unmerged && waited.thread.map { conversations[$0]?.running != true } ?? true
-        }
+        return task.waitsOn.compactMap { number in plan.tasks.first { $0.number == number } }.allSatisfy { !$0.unmerged }
     }
 
     /// Starts every task that can start, as long as the ceiling leaves room, oldest plan first.
@@ -51,9 +53,11 @@ extension AppModel {
         }
     }
 
-    /// The task's thread, opened under its owner with what the owner asked for it.
+    /// The task's thread, opened under its owner with what the owner asked for it, or the thread
+    /// that worked it before, while it's there.
     private func start(_ task: PlanTask) {
         guard let owner = task.owner, let project = task.project else { return }
+        if let thread = task.thread.flatMap(chat(withID:)), !thread.archived { return resume(task, in: thread) }
         startingTasks.insert(task.id)
         let plan = ProjectPlan(project)
         let after = task.waitsOn.compactMap { number in plan.tasks.first { $0.number == number }?.name }
@@ -85,14 +89,35 @@ extension AppModel {
         }
     }
 
+    /// A task set back to ready goes back to the thread that worked it, which takes it up again
+    /// from where it left off.
+    private func resume(_ task: PlanTask, in thread: Chat) {
+        task.state = "working"
+        task.updatedAt = .now
+        if thread.worktreeBranch != nil { task.unmerged = true }
+        let owner = task.owner.flatMap(chat(withID:))
+        if let owner { conversation(for: thread).threadAct(ThreadAct(act: .messaged, by: false, thread: owner.id, title: owner.title, reason: "\(task.name) is ready again")) }
+        let text = "[OriCode] \(task.name) · \(task.title) is ready again, and comes back to this thread. Take it up from where you left off." + (task.note.isEmpty ? "" : " Its note: \(task.note)")
+        if send(text, images: [], in: thread, from: owner) {
+            save()
+            return
+        }
+        task.state = "stuck"
+        task.note = "Its thread couldn't take it up again."
+        task.heard = false
+        save()
+        // After the start that called this, which goes on with what it had found startable.
+        Task { planChanged(task) }
+    }
+
     /// A thread's turn ended: the run task it works is done, or stuck when the turn was stopped or
-    /// failed; the owners hear what ended, and whatever can start now starts.
-    /// `stopped` is a turn the engine took with it, which no turn.done ended.
+    /// failed; the owners hear what ended, and whatever can start now starts. A task its owner
+    /// works itself is left to it. `stopped` is a turn the engine took with it, which no turn.done ended.
     func planTurnEnded(_ id: UUID, stopped: Bool = false) {
         let byUser = conversations[id]?.running != true && stoppedByUser.remove(id) != nil
         var worktrees: [PlanTask] = []
         if let conversation = conversations[id] {
-            for task in projects.flatMap(\.tasks) where task.thread == id && task.owner != nil && task.state == "working" {
+            for task in projects.flatMap(\.tasks) where task.thread == id && task.owner != nil && task.owner != id && task.state == "working" {
                 if conversation.endedByItself, !stopped {
                     task.state = "done"
                     if task.note.isEmpty { task.note = Self.lastText(in: conversation).map(Self.firstLine(of:)) ?? "" }
@@ -109,8 +134,10 @@ extension AppModel {
                         : conversation.turnLimit.map { _ in "Limit" } ?? Self.whyStopped(conversation)
                 }
                 task.updatedAt = .now
-                // Its owner hears of it once its worktree is known to hold work or is gone.
-                if task.state == "done", task.unmerged, task.thread.flatMap(chat(withID:))?.worktreeBranch != nil {
+                // Its owner hears of it once its worktree is known to hold work or is gone. What
+                // came in from it before this turn isn't all of its work.
+                if task.state == "done", task.thread.flatMap(chat(withID:))?.worktreeBranch != nil {
+                    task.unmerged = true
                     task.heard = true
                     worktrees.append(task)
                 } else {
@@ -120,16 +147,50 @@ extension AppModel {
                 stuckLine(task)
             }
         }
-        guard !worktrees.isEmpty else {
+        guard !worktrees.isEmpty || !landing(of: id).isEmpty else {
             tellOwners()
             runPlans()
             return
         }
         Task {
             await dropUnchanged(worktrees)
+            // Its owner may have its work already, from a turn before this one.
+            for owner in Set(worktrees.compactMap(\.owner) + [id]) { await landWork(of: owner) }
             tellOwners()
             runPlans()
         }
+    }
+
+    /// The owner's tasks whose work may have come into its folder by git: each waits to be merged,
+    /// from a worktree whose thread isn't at work.
+    private func landing(of owner: UUID) -> [(task: PlanTask, thread: Chat, branch: String)] {
+        runTasks(of: owner).compactMap { task in
+            guard task.unmerged, let thread = task.thread.flatMap(chat(withID:)), let branch = thread.worktreeBranch,
+                  conversations[thread.id]?.running != true else { return nil }
+            return (task, thread, branch)
+        }
+    }
+
+    /// A task's work its owner brought in with git, by merging, fast-forwarding, cherry-picking or
+    /// rebasing its branch, counts as merged once all of it is in the owner's folder's HEAD and
+    /// nothing of its thread's own is left uncommitted in its worktree, and what waits on it
+    /// starts. Its owner still hears how it ended. Looked for when the owner calls a plan tool and
+    /// when its turn or a task's thread's ends, and git is asked only of the tasks that wait to be
+    /// merged.
+    func landWork(of owner: UUID) async {
+        guard let folder = chat(withID: owner)?.cwd else { return }
+        var landed = false
+        for (task, thread, branch) in landing(of: owner) {
+            let params: JSON = ["path": .string(thread.cwd), "branch": .string(branch), "folder": .string(folder)]
+            guard (try? await engine.request("worktree.landed", params))?["landed"]?.bool == true,
+                  task.unmerged, thread.worktreeBranch == branch, conversations[thread.id]?.running != true
+            else { continue }
+            task.unmerged = false
+            landed = true
+        }
+        guard landed else { return }
+        save()
+        runPlans()
     }
 
     /// A done task's thread that changed nothing in its worktree has nothing to merge: the
@@ -189,7 +250,7 @@ extension AppModel {
     /// into a stopped task's thread finishes it, and a stopped owner's plan goes on.
     func planTurnStarts(in chat: Chat) {
         stoppedByUser.remove(chat.id)
-        for task in projects.flatMap(\.tasks) where task.thread == chat.id && task.owner != nil && task.state == "stuck" {
+        for task in projects.flatMap(\.tasks) where task.thread == chat.id && task.owner != nil && task.owner != chat.id && task.state == "stuck" {
             task.state = "working"
             task.note = ""
             task.updatedAt = .now
@@ -280,7 +341,7 @@ extension AppModel {
                 return "\(named) is stuck: \(task.note)" + (waiting.isEmpty ? "" : " \(waiting.joined(separator: " and ")) \(waiting.count == 1 ? "waits" : "wait") on it and won't start until it's done.") + (task.note == Self.stoppedByYou ? " The user stopped it, so leave it to them." : "")
             }
             let reply = thread.flatMap { lastReply(of: $0) } ?? "It gave no reply."
-            let merge = task.unmerged ? "\n\nIts work is in its worktree: bring it in with merge_thread, thread \(thread?.id.uuidString ?? "")." : ""
+            let merge = task.unmerged ? "\n\nIts work is in its worktree, on \(thread?.worktreeBranch ?? "its branch"): bring it in with merge_thread, thread \(thread?.id.uuidString ?? ""), or with git and a commit." : ""
             return "\(named) is done. Its last reply:\n\n\(reply)\(merge)"
         }
         parts.append(runTasks(of: owner).allSatisfy { $0.state == "done" } ? "Every task of the plan you run is done." : "Call wait_plan for the rest of the plan.")
@@ -292,6 +353,7 @@ extension AppModel {
     func waitPlan(from asking: UUID, within limit: Duration = .seconds(300)) async throws -> JSON {
         guard let owner = chat(withID: asking) else { throw Refused(why: "The thread that asked is gone.") }
         guard !runTasks(of: asking).isEmpty else { throw Refused(why: "This thread runs no task of the plan. add_tasks with `run` starts some.") }
+        await landWork(of: asking)
         if unheard(of: asking).isEmpty, asksHeld(by: asking).isEmpty, !settled(asking) {
             let key = UUID()
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -317,7 +379,10 @@ extension AppModel {
             if let thread { json["thread"] = ["id": .string(thread.id.uuidString), "title": .string(thread.title)] }
             if task.state == "done" {
                 json["reply"] = thread.flatMap { lastReply(of: $0) }.map(JSON.string) ?? .null
-                if task.unmerged { json["merge"] = true }
+                if task.unmerged {
+                    json["merge"] = true
+                    if let branch = thread?.worktreeBranch { json["branch"] = .string(branch) }
+                }
             } else {
                 json["note"] = .string(task.note)
                 let waiting = dependents(of: task).map(\.name)
@@ -341,7 +406,7 @@ extension AppModel {
         } else if ended.isEmpty {
             answer["note"] = .string(settled(asking) ? whyStill(asking) : stillGoing(tasks))
         } else if tasks.contains(where: \.unmerged) {
-            answer["note"] = .string("Merge each done task that says merge with merge_thread, since what waits on it starts once it's in; then call wait_plan again.")
+            answer["note"] = .string("Bring each done task that says merge into your folder, with merge_thread or with git and a commit, since what waits on it starts once it's in; then call wait_plan again.")
         }
         return .object(answer)
     }
@@ -372,7 +437,7 @@ extension AppModel {
         let unmerged = tasks.filter(\.unmerged).map(\.name)
         let stuck = tasks.filter { $0.state == "stuck" }.map(\.name)
         var why: [String] = []
-        if !unmerged.isEmpty { why.append("\(unmerged.joined(separator: " and ")) \(unmerged.count == 1 ? "waits" : "wait") to be merged with merge_thread before what waits on \(unmerged.count == 1 ? "it" : "them") can start") }
+        if !unmerged.isEmpty { why.append("\(unmerged.joined(separator: " and ")) \(unmerged.count == 1 ? "waits" : "wait") to be merged, with merge_thread or with git and a commit, before what waits on \(unmerged.count == 1 ? "it" : "them") can start") }
         if !stuck.isEmpty { why.append("\(stuck.joined(separator: " and ")) \(stuck.count == 1 ? "is" : "are") stuck, so what waits on \(stuck.count == 1 ? "it" : "them") won't start: tell the user, who can write into its thread to take it up again") }
         if chat(withID: owner)?.planHeld == true { why.append("the user stopped this thread, which holds the plan until it works again") }
         return "Nothing more starts on its own: " + (why.isEmpty ? "no task can start." : why.joined(separator: "; ") + ".")

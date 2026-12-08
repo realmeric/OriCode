@@ -80,6 +80,23 @@ struct PlanRunTests {
         conversation.items.compactMap { if case .act(_, _, let text, let hover) = $0 { hover.isEmpty ? text : "\(text) · \(hover)" } else { nil } }
     }
 
+    /// git in `dir`, with no signing and a name of its own.
+    @discardableResult
+    private func git(_ dir: String, _ args: String...) throws -> String {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/git")
+        process.arguments = ["-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.com"] + args
+        process.currentDirectoryURL = URL(filePath: dir)
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = Pipe()
+        try process.run()
+        let read = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "git \(args.joined(separator: " ")) failed")
+        return String(decoding: read, as: UTF8.self)
+    }
+
     @Test func aPlanThatRunsStartsItsFreeTasksAtOnceUnderTheCeiling() throws {
         UserDefaults.standard.set(6, forKey: AppModel.ceilingKey)
         defer { UserDefaults.standard.removeObject(forKey: AppModel.ceilingKey) }
@@ -393,5 +410,152 @@ struct PlanRunTests {
         let again = try await model.waitPlan(from: lead.id, within: .seconds(30))
         #expect(again["planDone"] == true)
         #expect(again["note"]?.string == "Every task you run is done. Bring their results together.")
+    }
+
+    @Test func aTaskDoneByHandStartsWhatWaitsAtOnceOrOnceItsBranchIsIn() throws {
+        let (model, lead) = try model()
+        _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)
+        model.conversation(for: lead).userSent("Run it")
+        let primes = try opened("T1", in: model)
+        let words = try opened("T2", in: model)
+
+        // Done by hand while its thread still works, and with no worktree: T4 starts at once.
+        _ = try ask(model, "plan.update", ["task": "T2", "state": "done"], from: lead)
+        #expect(model.conversation(for: words).running)
+        #expect(model.startingTasks.contains(try task("T4").id))
+
+        // Its thread worked in a worktree: T3 waits for its branch, and the answer says so.
+        primes.worktreeBranch = "oricode/t-primes"
+        let held = try ask(model, "plan.update", ["task": "T1", "state": "done"], from: lead)
+        #expect(held["held"]?.string == "T1's work is on oricode/t-primes, in its thread's worktree, so T3 waits until it's in your folder: bring it in with merge_thread, or with git and a commit.")
+        #expect(!model.startable(try task("T3")))
+        // Its owner changed both, so it isn't told of them.
+        #expect(try task("T1").heard && task("T2").heard)
+    }
+
+    @Test func aTaskItsOwnerWorksItselfIsLeftToIt() throws {
+        let (model, lead) = try model()
+        _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)
+        let leading = model.conversation(for: lead)
+        leading.userSent("Run it")
+        _ = try ask(model, "plan.update", ["task": "T2", "state": "working"], from: lead)
+        for event in done(lead) { model.route(event) }
+        #expect(try task("T2").state == "working")
+
+        // Stuck by its own hand: its turn ending doesn't wake it with the news, and its next turn
+        // doesn't take the task up again.
+        leading.userSent("Go on")
+        _ = try ask(model, "plan.update", ["task": "T2", "state": "stuck", "note": "Not yet"], from: lead)
+        for event in done(lead) { model.route(event) }
+        #expect(!leading.running)
+        #expect(model.send("Carry on", images: [], in: lead))
+        #expect(try task("T2").state == "stuck")
+        for event in done(lead) { model.route(event) }
+        #expect(try task("T2").state == "stuck")
+    }
+
+    @Test func aTaskSetBackToReadyGoesToItsOldThreadWhileItsThere() throws {
+        let (model, lead) = try model()
+        _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)
+        model.conversation(for: lead).userSent("Run it")
+        let words = try opened("T2", in: model)
+        for event in done(words) { model.route(event) }
+        #expect(try task("T2").state == "done")
+
+        _ = try ask(model, "plan.update", ["task": "T2", "state": "ready", "note": "Count digits too."], from: lead)
+        #expect(try task("T2").thread == words.id && task("T2").state == "working")
+        #expect(!model.startingTasks.contains(try task("T2").id))
+        let sent = model.conversation(for: words).items.last { if case .user = $0 { true } else { false } }?.text
+        #expect(sent == "[OriCode] T2 · Write words.sh is ready again, and comes back to this thread. Take it up from where you left off. Its note: Count digits too.")
+        #expect(model.conversation(for: words).running)
+
+        // Reopened on ⌘⇧I, the same.
+        for event in done(words) { model.route(event) }
+        model.reopenTask(try task("T2"))
+        #expect(try task("T2").thread == words.id && task("T2").state == "working")
+
+        // With its thread gone, a new one starts it.
+        for event in done(words) { model.route(event) }
+        model.delete(words)
+        _ = try ask(model, "plan.update", ["task": "T2", "state": "ready"], from: lead)
+        #expect(try task("T2").thread == nil)
+        #expect(model.startingTasks.contains(try task("T2").id))
+    }
+
+    @Test func workMergedWithGitCountsOnceAllOfItIsInTheOwnersHead() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "oricode-landed-\(UUID().uuidString)").path(percentEncoded: false)
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try git(dir, "init", "-q", "-b", "main")
+        try "one\n".write(toFile: dir + "/f", atomically: true, encoding: .utf8)
+        try git(dir, "add", "f")
+        try git(dir, "commit", "-q", "-m", "one")
+        project.path = dir
+        let (model, lead) = try model()
+        // Nothing starts or is sent by itself: what can start is read from startable.
+        model.engineState = .starting
+        let tasks: JSON = [
+            ["title": "Write primes.py", "done": "x", "message": "Write primes.py.", "worktree": true],
+            ["title": "Write words.sh", "done": "x", "message": "Write words.sh.", "worktree": true],
+            ["title": "Test primes.py", "done": "x", "message": "Test it.", "waitsOn": ["T1"]],
+            ["title": "Test words.sh", "done": "x", "message": "Test it.", "waitsOn": ["T2"]],
+        ]
+        _ = try ask(model, "plan.add", ["tasks": tasks, "run": true], from: lead)
+        let leading = model.conversation(for: lead)
+        leading.userSent("Run it")
+        let primes = try opened("T1", in: model)
+        let words = try opened("T2", in: model)
+        for event in done(primes) + done(words) { model.route(event) }
+        // Their first sends, which had no engine to go to, have failed before one starts.
+        try await Task.sleep(for: .milliseconds(200))
+        try await model.engine.start(nodeOverride: nil)
+        for (chat, slug) in [(primes, "t-primes"), (words, "t-words")] {
+            let made = try await model.engine.request("worktree.add", ["cwd": .string(dir), "slug": .string(slug), "prefix": "oricode/"])
+            chat.cwd = try #require(made["path"]?.string)
+            chat.worktreeBranch = try #require(made["branch"]?.string)
+            try "\(slug)\n".write(toFile: chat.cwd + "/\(slug)", atomically: true, encoding: .utf8)
+            try git(chat.cwd, "add", "-A")
+            try git(chat.cwd, "commit", "-q", "-m", slug)
+        }
+        #expect(try task("T1").unmerged && task("T2").unmerged)
+
+        // Cherry-picked into the owner's folder: it counts at the owner's next plan call.
+        try git(dir, "cherry-pick", "oricode/t-primes")
+        #expect(!model.startable(try task("T3")))
+        _ = try await model.waitPlan(from: lead.id, within: .milliseconds(20))
+        #expect(try !task("T1").unmerged)
+        #expect(model.startable(try task("T3")))
+
+        // A later turn of its thread that adds nothing leaves it merged, and its owner hears it ended.
+        try task("T1").state = "working"
+        model.conversation(for: primes).userSent("Look again")
+        for event in done(primes) { model.route(event) }
+        #expect(try task("T1").unmerged)
+        var looked = 0
+        while try task("T1").unmerged, looked < 100 {
+            looked += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(try !task("T1").unmerged && !task("T1").heard)
+
+        // Merged, with a file left uncommitted in its worktree: not all of it is in.
+        try git(dir, "merge", "-q", "--no-edit", "oricode/t-words")
+        try "late\n".write(toFile: words.cwd + "/late", atomically: true, encoding: .utf8)
+        await model.landWork(of: lead.id)
+        #expect(try task("T2").unmerged)
+
+        // That committed and merged too, it counts once the owner's turn ends.
+        try git(words.cwd, "add", "-A")
+        try git(words.cwd, "commit", "-q", "-m", "late")
+        try git(dir, "merge", "-q", "--no-edit", "oricode/t-words")
+        for event in done(lead) { model.route(event) }
+        var waited = 0
+        while try task("T2").unmerged, waited < 100 {
+            waited += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(try !task("T2").unmerged)
+        #expect(model.startable(try task("T4")))
+        await model.engine.stop()
     }
 }

@@ -131,6 +131,8 @@ extension AppModel {
     }
 
     private func result(of event: EngineEvent, from thread: UUID) async throws -> JSON {
+        // What it merged with git since counts before its plan is read or changed; wait_plan looks itself.
+        if Self.planAsks.contains(event.name), event.name != "plan.wait" { await landWork(of: thread) }
         switch event.name {
         case "thread.open":
             let (chat, opening) = try await openThread(ThreadRequest(event.body, from: thread))

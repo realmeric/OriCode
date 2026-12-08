@@ -2,12 +2,12 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addWorktree, branch, branches, changedSince, create, friendly, git, notARepository, previous, pull, remote, switchTo, webURL } from "../git.ts";
 import { top } from "../review.ts";
-import { folderCommit, unchanged } from "../merge.ts";
+import { folderCommit, landed, unchanged } from "../merge.ts";
 
 before(() => {
   // The user's own git settings (signing, hooks, a default branch name) stay out of it.
@@ -154,6 +154,94 @@ test("a worktree is unchanged until a file in it is, from a clean folder or a di
   assert.equal(await unchanged(dirty.path, dirty.branch), true);
   await writeFile(join(dirty.path, "f"), "edited again\n");
   assert.equal(await unchanged(dirty.path, dirty.branch), false);
+});
+
+test("a worktree's work has landed once its branch's work is in the folder's HEAD by any git way, and nothing is left uncommitted", async () => {
+  /// A thread's worktree with a commit of a new file and one of another, on a folder that has
+  /// moved on by a commit of its own. From a dirty folder, the thread commits the folder's edit to
+  /// f with its own, or with `own` only its own files, and the folder commits its edit, or with
+  /// `kept` keeps it uncommitted.
+  async function worked(name: string, from?: "dirty", { own = false, kept = false } = {}) {
+    const dir = await repo();
+    if (from === "dirty") await writeFile(join(dir, "f"), "edited\n");
+    const made = await addWorktree(dir, name, "oricode/", from ? await folderCommit(dir, dir) : undefined);
+    await writeFile(join(made.path, name), "work\n");
+    await git(made.path, ["add", ...(own ? [name] : ["-A"])]);
+    await git(made.path, ["commit", "-q", "-m", "work"]);
+    await writeFile(join(made.path, "g"), "more\n");
+    await git(made.path, ["add", ...(own ? ["g"] : ["-A"])]);
+    await git(made.path, ["commit", "-q", "-m", "more"]);
+    if (from === "dirty" && !kept) await git(dir, ["commit", "-q", "-am", "the folder's edit"]);
+    await writeFile(join(dir, "h"), "the folder's own\n");
+    await git(dir, ["add", "h"]);
+    await git(dir, ["commit", "-q", "-m", "own"]);
+    return { dir, ...made };
+  }
+  const waiting = await worked("waiting");
+  assert.equal(await landed(waiting.path, waiting.branch, waiting.dir), false);
+
+  const merged = await worked("merged");
+  await git(merged.dir, ["merge", "-q", "--no-edit", merged.branch]);
+  assert.equal(await landed(merged.path, merged.branch, merged.dir), true);
+  // Something left in the worktree since isn't in.
+  await writeFile(join(merged.path, "late"), "x\n");
+  assert.equal(await landed(merged.path, merged.branch, merged.dir), false);
+
+  const forward = await worked("forward");
+  await git(forward.dir, ["reset", "-q", "--hard", "HEAD~1"]);
+  await git(forward.dir, ["merge", "-q", "--ff-only", forward.branch]);
+  assert.equal(await landed(forward.path, forward.branch, forward.dir), true);
+
+  const picked = await worked("picked");
+  await git(picked.dir, ["cherry-pick", `${picked.branch}~1`, picked.branch]);
+  assert.equal(await landed(picked.path, picked.branch, picked.dir), true);
+  // Half of it picked isn't all of it.
+  const half = await worked("half");
+  await git(half.dir, ["cherry-pick", `${half.branch}~1`]);
+  assert.equal(await landed(half.path, half.branch, half.dir), false);
+  // Picked, then the same line changed again on HEAD.
+  await git(half.dir, ["cherry-pick", half.branch]);
+  await writeFile(join(half.dir, "g"), "changed after\n");
+  await git(half.dir, ["commit", "-q", "-am", "after"]);
+  assert.equal(await landed(half.path, half.branch, half.dir), true);
+
+  const rebased = await worked("rebased");
+  await git(rebased.dir, ["branch", "onto", rebased.branch]);
+  await git(rebased.dir, ["rebase", "-q", "main", "onto"]);
+  await git(rebased.dir, ["checkout", "-q", "main"]);
+  await git(rebased.dir, ["merge", "-q", "--ff-only", "onto"]);
+  assert.equal(await landed(rebased.path, rebased.branch, rebased.dir), true);
+
+  const squashed = await worked("squashed");
+  await git(squashed.dir, ["merge", "-q", "--squash", squashed.branch]);
+  assert.equal(await landed(squashed.path, squashed.branch, squashed.dir), false);
+  await git(squashed.dir, ["commit", "-q", "-m", "squashed"]);
+  assert.equal(await landed(squashed.path, squashed.branch, squashed.dir), true);
+
+  // Started from a folder with an edit, which came in by the folder's own commit: the thread's
+  // two commits picked are all of its work.
+  const dirty = await worked("dirty", "dirty");
+  await git(dirty.dir, ["cherry-pick", `${dirty.branch}~1`, dirty.branch]);
+  assert.equal(await landed(dirty.path, dirty.branch, dirty.dir), true);
+
+  // The thread committed only its own files, so the folder's edit is still uncommitted in its
+  // worktree as it started, and in the folder: that isn't the thread's work.
+  const kept = await worked("kept", "dirty", { own: true, kept: true });
+  await git(kept.dir, ["cherry-pick", `${kept.branch}~1`, kept.branch]);
+  assert.equal(await landed(kept.path, kept.branch, kept.dir), true);
+  // A file of its own left uncommitted is.
+  await writeFile(join(kept.path, "extra"), "x\n");
+  assert.equal(await landed(kept.path, kept.branch, kept.dir), false);
+  await rm(join(kept.path, "extra"));
+  // So is the folder's edit changed further.
+  await writeFile(join(kept.path, "f"), "edited further\n");
+  assert.equal(await landed(kept.path, kept.branch, kept.dir), false);
+
+  // The same, with the folder's edit committed since and the thread's work squashed onto it.
+  const squashedOwn = await worked("squashed-own", "dirty", { own: true });
+  await git(squashedOwn.dir, ["merge", "-q", "--squash", squashedOwn.branch]);
+  await git(squashedOwn.dir, ["commit", "-q", "-m", "squashed"]);
+  assert.equal(await landed(squashedOwn.path, squashedOwn.branch, squashedOwn.dir), true);
 });
 
 test("changedSince names what was written from then, from the folder asked about, and nothing older", async () => {
