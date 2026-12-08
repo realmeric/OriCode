@@ -445,6 +445,7 @@ extension AppModel {
                 stop(head, in: chat)
             }
             if sparing == nil { stoppedAfterTurn(chat) }
+            planStoppedAfterTurn(chat, byUser: sparing == nil)
             return
         }
         if conversation.waitingAfterQuit {

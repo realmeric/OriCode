@@ -110,17 +110,17 @@ extension AppModel {
         Task { planChanged(task) }
     }
 
-    /// A thread's turn ended: the run task it works is done, or stuck when the turn was stopped or
-    /// failed; the owners hear what ended, and whatever can start now starts. A task its owner
-    /// works itself is left to it. `stopped` is a turn the engine took with it, which no turn.done ended.
+    /// A thread's turn ended: the run task it works is stuck when the turn was stopped or failed,
+    /// and one that ended by itself is done once the thread no longer works (planWorkEnded); the
+    /// owners hear what ended, and whatever can start now starts. A task its owner works itself is
+    /// left to it. `stopped` is a turn the engine took with it, which no turn.done ended.
     func planTurnEnded(_ id: UUID, stopped: Bool = false) {
         let byUser = conversations[id]?.running != true && stoppedByUser.remove(id) != nil
         var worktrees: [PlanTask] = []
         if let conversation = conversations[id] {
             for task in projects.flatMap(\.tasks) where task.thread == id && task.owner != nil && task.owner != id && task.state == "working" {
                 if conversation.endedByItself, !stopped {
-                    task.state = "done"
-                    if task.note.isEmpty { task.note = Self.lastText(in: conversation).map(Self.firstLine(of:)) ?? "" }
+                    continue
                 } else if !stopped, !byUser, let resumeAt = conversation.chat.resumeAt {
                     // A limit stopped it and it goes on by itself at the reset, so it still works,
                     // and its owner hears once it has gone on (resumeDue).
@@ -134,19 +134,60 @@ extension AppModel {
                         : conversation.turnLimit.map { _ in "Limit" } ?? Self.whyStopped(conversation)
                 }
                 task.updatedAt = .now
-                // Its owner hears of it once its worktree is known to hold work or is gone. What
-                // came in from it before this turn isn't all of its work.
-                if task.state == "done", task.thread.flatMap(chat(withID:))?.worktreeBranch != nil {
-                    task.unmerged = true
-                    task.heard = true
-                    worktrees.append(task)
-                } else {
-                    task.heard = false
-                }
+                task.heard = false
                 save()
                 stuckLine(task)
             }
         }
+        settle(worktrees, after: id)
+    }
+
+    /// A thread no longer works: a run task whose turn ended by itself there is done, its last
+    /// reply the result. Heard at workEnded, so not before what the turn left running has ended
+    /// and the threads it set going have been heard, and at launch, for work a quit ended.
+    func planWorkEnded(_ id: UUID) {
+        let tasks = projects.flatMap(\.tasks).filter { $0.thread == id && $0.owner != nil && $0.owner != id && $0.state == "working" }
+        guard !tasks.isEmpty, let chat = chat(withID: id), !works(chat), !chat.quitMidTurn,
+              conversations[id]?.endedByItself != false
+        else { return }
+        var worktrees: [PlanTask] = []
+        for task in tasks {
+            task.state = "done"
+            if task.note.isEmpty { task.note = lastReply(of: chat).map(Self.firstLine(of:)) ?? "" }
+            task.updatedAt = .now
+            // Its owner hears of it once its worktree is known to hold work or is gone. What
+            // came in from it before this turn isn't all of its work.
+            if chat.worktreeBranch != nil {
+                task.unmerged = true
+                task.heard = true
+                worktrees.append(task)
+            } else {
+                task.heard = false
+            }
+        }
+        save()
+        settle(worktrees, after: id)
+    }
+
+    /// Stop on a thread whose turn is over, the user's or stop_thread's, ends the run task it
+    /// works as a Stop in its turn would: stuck, with what waits on it held.
+    func planStoppedAfterTurn(_ chat: Chat, byUser: Bool) {
+        let tasks = projects.flatMap(\.tasks).filter { $0.thread == chat.id && $0.owner != nil && $0.owner != chat.id && $0.state == "working" }
+        guard !tasks.isEmpty else { return }
+        for task in tasks {
+            task.state = "stuck"
+            task.note = byUser ? Self.stoppedByYou : "Stopped"
+            task.updatedAt = .now
+            task.heard = false
+            stuckLine(task)
+        }
+        save()
+        settle([], after: chat.id)
+    }
+
+    /// The owners hear what ended and what can start starts, once the done tasks' worktrees are
+    /// known to hold work.
+    private func settle(_ worktrees: [PlanTask], after id: UUID) {
         guard !worktrees.isEmpty || !landing(of: id).isEmpty else {
             tellOwners()
             runPlans()
@@ -215,8 +256,10 @@ extension AppModel {
     }
 
     /// What ended unheard is told and what can start starts: once the engine is ready, at launch
-    /// or back after it stopped, and once a task is deleted.
+    /// or back after it stopped, and once a task is deleted. A task whose thread's turn had ended
+    /// with something left running, which the quit or the engine took with it, is done.
     func movePlans() {
+        for id in Set(projects.flatMap(\.tasks).filter { $0.owner != nil && $0.state == "working" }.compactMap(\.thread)) { planWorkEnded(id) }
         tellOwners()
         runPlans()
     }

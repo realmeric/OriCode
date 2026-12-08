@@ -562,11 +562,12 @@ extension AppModel {
     /// The one place a thread is heard to no longer work: its turn over, nothing it left running
     /// still going and no thread it set going still at work (works). It comes as a turn ends and
     /// as the engine's heads change with the turn over, so more than once for one end. The waits
-    /// on it are answered now; a wait_plan the thread had running itself is answered at its turn's
-    /// end, which took the call with it. Its opener may have worked only for it, and so on up, and
-    /// a lead with an end it hasn't heard is woken.
+    /// on it are answered now, and a run task it works is done; a wait_plan the thread had running
+    /// itself is answered at its turn's end, which took the call with it. Its opener may have
+    /// worked only for it, and so on up, and a lead with an end it hasn't heard is woken.
     func workEnded(_ id: UUID) {
         answerWaits(on: id, plans: true)
+        planWorkEnded(id)
         if let chat = chat(withID: id), !works(chat), let opener = chat.openedBy { workEnded(above: opener) }
         wakeLeadsSoon()
     }
@@ -577,6 +578,7 @@ extension AppModel {
         var next = chat(withID: id)
         while let thread = next {
             answerWaits(on: thread.id, plans: false)
+            planWorkEnded(thread.id)
             guard !works(thread), let opener = thread.openedBy else { return }
             next = chat(withID: opener)
         }

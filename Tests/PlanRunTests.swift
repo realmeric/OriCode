@@ -254,6 +254,79 @@ struct PlanRunTests {
         #expect(model.startingTasks.contains(try task("T4").id))
     }
 
+    @Test func aTaskWhoseTurnLeftACommandRunningIsDoneOnceTheCommandEnds() async throws {
+        let (model, lead) = try model()
+        _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)
+        model.conversation(for: lead).userSent("Run it")
+        let words = try opened("T2", in: model)
+        let command: JSON = ["event": "heads", "heads": [["id": "b1", "kind": "command", "label": "npm test", "background": true]]]
+        model.route(EngineEvent(name: "heads", threadId: words.id.uuidString, body: command))
+        for event in done(words, replying: "Started the count.") { model.route(event) }
+
+        // Its turn is over and the command runs on: the task still works, nobody is told, and
+        // what waits on it doesn't start.
+        #expect(try task("T2").state == "working")
+        #expect(model.unheard(of: lead.id).isEmpty)
+        #expect(try !model.startable(task("T4")) && !model.startingTasks.contains(task("T4").id))
+        model.route(EngineEvent(name: "heads", threadId: words.id.uuidString, body: command))
+        #expect(try task("T2").state == "working")
+
+        model.route(EngineEvent(name: "heads", threadId: words.id.uuidString, body: ["event": "heads", "heads": []]))
+        #expect(try task("T2").state == "done" && task("T2").note == "Started the count.")
+        #expect(model.unheard(of: lead.id).map(\.name) == ["T2"])
+        #expect(model.startingTasks.contains(try task("T4").id))
+    }
+
+    @Test func aStopOnWhatATasksThreadLeftRunningLeavesItStuck() throws {
+        let (model, lead) = try model()
+        _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)
+        model.conversation(for: lead).userSent("Run it")
+        let command: JSON = ["event": "heads", "heads": [["id": "b1", "kind": "command", "label": "npm test", "background": true]]]
+
+        // The user's Stop, with the turn over.
+        let words = try opened("T2", in: model)
+        model.route(EngineEvent(name: "heads", threadId: words.id.uuidString, body: command))
+        for event in done(words) { model.route(event) }
+        model.stop(in: words)
+        #expect(try task("T2").state == "stuck" && task("T2").note == "Stopped by you")
+        model.route(EngineEvent(name: "heads", threadId: words.id.uuidString, body: ["event": "heads", "heads": []]))
+        #expect(try task("T2").state == "stuck")
+        #expect(try !model.startable(task("T4")))
+
+        // stop_thread from the lead.
+        let primes = try opened("T1", in: model)
+        model.route(EngineEvent(name: "heads", threadId: primes.id.uuidString, body: command))
+        for event in done(primes) { model.route(event) }
+        _ = try model.stop(primes.id.uuidString, reason: "Enough", from: lead.id)
+        #expect(try task("T1").state == "stuck" && task("T1").note == "Stopped")
+    }
+
+    @Test func aTaskWhoseLeftoverWorkWentWithTheEngineOrAQuitIsDoneOnceItsBack() throws {
+        let (model, lead) = try model()
+        _ = try ask(model, "plan.add", ["tasks": Self.four, "run": true], from: lead)
+        let command: JSON = ["event": "heads", "heads": [["id": "b1", "kind": "command", "label": "npm test", "background": true]]]
+
+        // The engine goes, and the command with it: done once it's back.
+        let words = try opened("T2", in: model)
+        model.route(EngineEvent(name: "heads", threadId: words.id.uuidString, body: command))
+        for event in done(words, replying: "12 words.") { model.route(event) }
+        #expect(try task("T2").state == "working")
+        model.engineState = .stopped
+        model.engineStopped()
+        model.engineState = .ready
+        model.movePlans()
+        #expect(try task("T2").state == "done" && task("T2").note == "12 words.")
+
+        // A quit, with the store all that's left: done at launch.
+        let primes = try opened("T1", in: model)
+        model.route(EngineEvent(name: "heads", threadId: primes.id.uuidString, body: command))
+        for event in done(primes, replying: "Wrote it.") { model.route(event) }
+        #expect(try task("T1").state == "working")
+        try container.mainContext.save()
+        app().movePlans()
+        #expect(try task("T1").state == "done" && task("T1").note == "Wrote it.")
+    }
+
     @Test func aTaskALimitStoppedStillWorksGoesOnAtTheResetAndItsOwnerHearsIt() throws {
         UserDefaults.standard.removeObject(forKey: Limit.goOnKey)
         let (model, lead) = try model()
