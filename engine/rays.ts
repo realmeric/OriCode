@@ -15,6 +15,7 @@ import { planTools } from "./plan.ts";
 import { begin, cameIn, conflictsOf, ignoredLeft, keep, keepCommits, marked, snapshot, summary, undo, type Counted, type Merge } from "./merge.ts";
 import { answerAsk, askApp, claimLock, finishMerge, listThreads, loaded, longestTurnWait, menuToolNames, menuTools, mergeThread, messageThread, mostSuggested, openThread, readThread, releaseLock, stopThread, suggestThread, Unanswered, UserAsks, waitThread } from "./threads.ts";
 import { version } from "./version.ts";
+import { speaksFor } from "./refusals.ts";
 import { signingNow } from "./sshagent.ts";
 import { emit, event, log, tap, untap } from "./wire.ts";
 
@@ -991,6 +992,7 @@ export class Rays {
     // The head's choice, which the app keeps for ⌘I: the model, the level and why.
     if (why) event("head.chose", { threadId: this.threadId, worker: workerId, agent: agent.id, model, name: known?.name ?? model, effort: worker.effort, label: worker.label, reason: why });
     tap(threadId, (name, fields) => this.heard(worker, name, fields));
+    speaksFor(threadId, this.threadId);
     this.seam.adopt(threadId, worker.session);
     log(`worker ${workerId} for thread=${this.threadId} on ${agent.id}${isolated ? ` in ${isolated.branch}` : ""}`);
     await this.run(worker, task);
@@ -1228,6 +1230,7 @@ export class Rays {
       if (worker.state === "running") this.ended(worker, "stopped");
       worker.session.close();
       untap(worker.threadId);
+      speaksFor(worker.threadId);
       this.seam.forget(worker.threadId);
       for (const done of worker.waiters.splice(0)) done();
     }

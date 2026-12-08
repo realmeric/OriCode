@@ -216,6 +216,8 @@ final class AppModel {
     var modeNote: String?
     let engine = Engine()
     let notifier = Notifier()
+    /// The threads OriPass has refused to sign for since it last signed, first first (K-409).
+    @ObservationIgnored var signingBlocked: [UUID] = []
     /// The phone's link, idle unless the phone is on and paired (KANBAN-phone.md).
     let phone = PhoneLink()
     /// The build's Application Support folder, which the No folder project's own folder is in.
@@ -843,8 +845,10 @@ final class AppModel {
         Task { _ = try? await engine.request("macOff", [:]) }
     }
 
-    /// Settings › Agents' switch moved. An engine not up yet hears it in hello.
+    /// Settings › Agents' switch moved. An engine not up yet hears it in hello, and a refusal is
+    /// forgotten on both sides.
     func tellSSHAgent() {
+        signingBlocked = []
         guard engineState == .ready else { return }
         Task { _ = try? await engine.request("sshAgent.set", ["socket": SSHAgent.forEngine]) }
     }
@@ -892,6 +896,8 @@ final class AppModel {
 
     func startEngine() async {
         engineState = .starting
+        // A new engine knows of no refusal, so none can end.
+        signingBlocked = []
         do {
             try await engine.start(nodeOverride: nodeOverride)
             let reply = try await engine.request("hello", ["agents": agentsForHello, "sshAgent": SSHAgent.forEngine])

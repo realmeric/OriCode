@@ -500,6 +500,7 @@ extension AppModel {
             if event.name == "error", let message = event.body["message"]?.string {
                 say(message)
             }
+            if event.name == "signing.works" { signingWorks() }
             // Hello answered from the login it remembered, and asking the CLI again found none.
             if event.name == "provider", let found = try? event.body.decode(ProviderInfo.self) {
                 if engineState == .ready { checked(found) } else { earlyProviders.append(found) }
@@ -521,6 +522,10 @@ extension AppModel {
         }
         if event.name == "side" {
             if let delta = event.body["delta"]?.string { sideStreamed(delta, thread: id) }
+            return
+        }
+        if event.name == "signing.refused" {
+            if let chat = chat(withID: id) { signingRefused(chat) }
             return
         }
         if behindBurst[id] != nil {

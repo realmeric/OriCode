@@ -33,6 +33,7 @@ import { claudeCode, sessionEvents, sessionsIn } from "./sessions.ts";
 import { t3Code } from "./t3code.ts";
 import { listFiles, viewFile, writeProjectFile } from "./files.ts";
 import { run, stopAll } from "./shell.ts";
+import { forget } from "./refusals.ts";
 import { signingNow, useSshAgent } from "./sshagent.ts";
 import { version } from "./version.ts";
 import { emit, event, flushFrames, log, windowShown, type Request } from "./wire.ts";
@@ -325,9 +326,10 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
   },
 
   /// Settings › Agents' switch moved. What's running keeps the environment it started with; what
-  /// starts next takes this.
+  /// starts next takes this, and a refusal of the old one is forgotten.
   async "sshAgent.set"({ socket }: { socket?: string | null }) {
     useSshAgent(socket);
+    forget();
     return { ok: true };
   },
 

@@ -62,15 +62,16 @@ export function untap(threadId: string): void {
   taps.delete(threadId);
 }
 
-/// Hears every event before the app does: others.ts, for what threads at work are doing.
-let overhearing: ((name: string, fields: Record<string, unknown>) => void) | undefined;
+/// Hear every event before the app does: others.ts, for what threads at work are doing, and
+/// refusals.ts, for signing OriPass refuses.
+const overhearing: ((name: string, fields: Record<string, unknown>) => void)[] = [];
 
 export function overhear(listener: (name: string, fields: Record<string, unknown>) => void): void {
-  overhearing = listener;
+  overhearing.push(listener);
 }
 
 export function event(name: string, fields: Record<string, unknown> = {}): void {
-  overhearing?.(name, fields);
+  for (const hears of overhearing) hears(name, fields);
   const listener = typeof fields.threadId === "string" ? taps.get(fields.threadId) : undefined;
   if (listener?.(name, fields)) return;
   emit({ event: name, ...fields });
