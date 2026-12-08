@@ -386,6 +386,9 @@ final class AppModel {
     @ObservationIgnored var askGrace = Duration.seconds(60)
     /// A look at the leads is coming, once what is under way now has settled.
     @ObservationIgnored var wakeComing = false
+    /// The threads with a message waiting for a place at the ceiling, read from the store once
+    /// (Chat.queuedAt, Queued.swift).
+    @ObservationIgnored var queuedIDs: Set<UUID>?
     /// How many times an open pull request has been found with no checks yet.
     @ObservationIgnored var pullLooks: [String: Int] = [:]
     /// Which threads the drawer lists; not kept, so a launch shows them all.

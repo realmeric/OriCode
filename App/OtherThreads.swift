@@ -304,6 +304,7 @@ extension AppModel {
         }
         if conversation?.working == true { return "working" }
         if chat.resumeAt != nil { return "waiting for a limit to reset" }
+        if chat.queuedAt != nil { return "queued" }
         return works(chat) ? "working" : "idle"
     }
 

@@ -106,6 +106,12 @@ final class Chat {
     /// OriCode sends it nothing, the ends of the threads it set going included, until it works
     /// again, across a quit too (PlanRun.swift, Wakes.swift).
     var planHeld: Bool = false
+    /// A message open_thread or message_thread sent it while as many threads worked as the user
+    /// allows at once, from the thread that sent it, and since when: it goes, in turn with a plan's
+    /// tasks, as a thread stops working, across a quit too (Queued.swift).
+    var queuedText: String?
+    var queuedFrom: UUID?
+    var queuedAt: Date?
     /// The thread whose archive took it along, so restoring that one brings it back and one
     /// archived on its own stays.
     var archivedWith: UUID?

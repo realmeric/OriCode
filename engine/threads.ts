@@ -18,7 +18,7 @@ export const openThread = {
   description:
     "Open another of the user's threads and send it its first message, when you judge the work wants it: a part that edits files while another part does, a long part, one the user should watch, write to or answer on its own, work in another of their projects, or something to look into while you carry on. A part that only reads, searches or checks costs far less as your own subagent, where you have one. " +
     "It runs on your agent and model unless you name others, in a permission mode no looser than yours, and can open threads of its own. wait_thread gives you its reply, message_thread sends it more, stop_thread stops it. " +
-    "Returns its id and its name, which you tell the user. Refused, and said so, when as many threads work as the user allows at once.",
+    "Returns its id and its name, which you tell the user. When as many threads work as the user allows at once it's made all the same and answers `queued`: it starts when a thread stops working, in turn, and wait_thread waits for it.",
   inputSchema: {
     type: "object",
     properties: {
@@ -41,7 +41,7 @@ export const messageThread = {
   description:
     "Send a message to another of the user's threads, as the user would from its composer: an idle one starts a turn on it, a working one takes it at its next step, or refuses it where its agent can't, so wait_thread and send again. " +
     "It's told the message is from you and answers in its own transcript, which wait_thread gives you. " +
-    "Refused, with why, for a thread in a looser permission mode than yours, or one that would start a turn past the number the user allows at once.",
+    "Refused, with why, for a thread in a looser permission mode than yours. One that would start a turn past the number the user allows at once answers `queued`, and the turn starts when a thread stops working, in turn; wait_thread waits for it.",
   inputSchema: {
     type: "object",
     properties: {

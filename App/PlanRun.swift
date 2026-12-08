@@ -40,17 +40,31 @@ extension AppModel {
         return task.waitsOn.compactMap { number in plan.tasks.first { $0.number == number } }.allSatisfy { !$0.unmerged }
     }
 
-    /// Starts every task that can start, as long as the ceiling leaves room, oldest plan first.
+    /// Starts what waits for a place, oldest first, as long as the ceiling leaves room past the
+    /// leads owed a wake: every task that can start, from when it could, and every thread queued at
+    /// the ceiling, from when it was (Queued.swift).
     func runPlans() {
         guard engineState == .ready else { return }
         let ready = projects.flatMap(\.tasks).filter { task in
             guard let owner = task.owner.flatMap(chat(withID:)), !owner.archived, !owner.planHeld else { return false }
             return startable(task)
-        }.sorted { ($0.createdAt, $0.number) < ($1.createdAt, $1.number) }
-        for task in ready {
-            guard conversations.values.count(where: \.running) + startingTasks.count < threadsAtOnce else { return }
-            start(task)
         }
+        let threads = queuedThreads().filter { !$0.archived && conversations[$0.id]?.running != true }
+        let waiting = (ready.map { (since: readySince($0), number: $0.number, task: $0 as PlanTask?, thread: nil as Chat?) }
+            + threads.map { (since: $0.queuedAt ?? .now, number: 0, task: nil, thread: $0) })
+            .sorted { ($0.since, $0.number) < ($1.since, $1.number) }
+        guard !waiting.isEmpty else { return }
+        let wakes = leadsToWake().count
+        for next in waiting {
+            guard hasPlace(wakes: wakes) else { return }
+            if let task = next.task { start(task) } else if let thread = next.thread { startQueued(thread) }
+        }
+    }
+
+    /// Since when a task could start: when it was added, or the last of what it waits on changed.
+    private func readySince(_ task: PlanTask) -> Date {
+        let plan = task.project?.tasks ?? []
+        return task.waitsOn.compactMap { number in plan.first { $0.number == number }?.updatedAt }.reduce(task.createdAt, max)
     }
 
     /// The task's thread, opened under its owner with what the owner asked for it, or the thread

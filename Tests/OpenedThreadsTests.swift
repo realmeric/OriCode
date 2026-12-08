@@ -157,7 +157,7 @@ struct OpenedThreadsTests {
         return chat
     }
 
-    @Test func theCeilingRefusesWhatWouldSetOneThreadTooManyWorking() throws {
+    @Test func theCeilingHoldsWhatWouldSetOneThreadTooManyWorking() throws {
         let (model, parent) = try model()
         UserDefaults.standard.set(2, forKey: AppModel.ceilingKey)
         defer { UserDefaults.standard.removeObject(forKey: AppModel.ceilingKey) }
@@ -167,7 +167,8 @@ struct OpenedThreadsTests {
         let chat = try model.open(model.opening(for: asked), asked)
         let refused = "2 threads are working, as many as the user allows at once in Settings › Agents. Wait for one with wait_thread or stop one, then try again."
         #expect(refusal(model, request(parent)) == refused)
-        #expect(throws: AppModel.Refused.self) { try model.message(docs.id.uuidString, text: "Update the README", reason: "r", from: parent.id) }
+        // A plan's task is refused, to wait as a task; a message to an idle thread waits on it (QueuedTests).
+        #expect(try model.message(docs.id.uuidString, text: "Update the README", reason: "r", from: parent.id)["queued"] == true)
         #expect(model.conversations[docs.id]?.running != true)
         // A message into a turn that runs sets nothing more going.
         #expect(try model.message(chat.id.uuidString, text: "Use git mv", reason: "Keeps history", from: parent.id)["intoTurn"] == true)

@@ -151,6 +151,7 @@ extension AppModel {
         }
         if project.chats.contains(where: { $0.id == besideChatID }) { besideChatID = nil }
         for chat in project.chats {
+            unqueue(chat)
             endShells(of: chat)
             let id = chat.id.uuidString
             Task { _ = try? await engine.request("close", ["threadId": .string(id)]) }
@@ -242,6 +243,7 @@ extension AppModel {
         let archived = chat.id
         let wasSelected = archived == selectedChatID
         if archived == besideChatID { besideChatID = nil }
+        unqueue(chat)
         endShells(of: chat)
         Task { _ = try? await engine.request("close", ["threadId": .string(archived.uuidString)]) }
         dropConversation(archived)
@@ -586,6 +588,7 @@ extension AppModel {
         forgetComposer(of: deleted)
         SentPictures.standard.forget(thread: deleted)
         heard(chat)
+        unqueue(chat)
         let opener = chat.openedBy
         context.delete(chat)
         save()

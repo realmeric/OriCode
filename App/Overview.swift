@@ -187,7 +187,8 @@ private struct OverviewLine: View {
         let status = model.status(of: chat)
         let under = hovered == chat.id
         let selected = chat.id == model.selectedChatID
-        let working = status.state == .working
+        // A queued thread stops before it starts.
+        let working = status.state == .working || status.state == .queued
         let stops = under && working
         let line = model.stageLine(of: chat)
         VStack(alignment: .leading, spacing: 0) {
@@ -280,7 +281,8 @@ private struct OverviewLine: View {
         if let conversation = model.conversations[chat.id], conversation.working || conversation.waitingAsk != nil {
             ThreadMark(conversation: conversation, waiting: status.state == .waiting)
         } else {
-            RaysMark(restingOpacity: 0.16, dotOpacity: status.live ? 0.92 : 0.28)
+            // Queued is lit as a ready task is: at rest, its word in full ink.
+            RaysMark(restingOpacity: 0.16, dotOpacity: status.live && status.state != .queued ? 0.92 : 0.28)
         }
     }
 }
@@ -366,7 +368,7 @@ extension AppModel {
 
     /// Whether a thread is on the screen of its own accord.
     func onOverview(_ chat: Chat) -> Bool {
-        if outcomes[chat.id] != nil || chat.resumeAt != nil { return true }
+        if outcomes[chat.id] != nil || chat.resumeAt != nil || chat.queuedAt != nil { return true }
         guard let conversation = conversations[chat.id] else { return false }
         return conversation.working || conversation.waitingAsk != nil || conversation.waitingAfterQuit
     }
@@ -411,6 +413,7 @@ extension AppModel {
         if let resumeAt = chat.resumeAt {
             return OverviewStatus(state: .waiting, step: Limit.time(resumeAt))
         }
+        if chat.queuedAt != nil { return OverviewStatus(state: .queued, step: nil) }
         switch outcomes[chat.id]?.state {
         // Finished is the mark at rest and the title; its reply is the thread's to read.
         case .done: return OverviewStatus(state: .done, step: nil)

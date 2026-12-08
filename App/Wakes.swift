@@ -30,7 +30,7 @@ extension AppModel {
         untoldByLead[lead] ?? []
     }
 
-    private func owe(_ end: String?, of chat: Chat) {
+    func owe(_ end: String?, of chat: Chat) {
         guard chat.untoldEnd != end, let lead = chat.openedBy else { return }
         chat.untoldEnd = end
         if end != nil {
@@ -53,15 +53,15 @@ extension AppModel {
         return !projects.contains { $0.tasks.contains { $0.thread == chat.id && $0.owner == opener && $0.state == "working" } }
     }
 
-    /// Whether a thread works as the thread that opened it sees it: its turn, what it left running
-    /// or a limit it goes on after, and while nothing has stopped or archived it, a thread it set
-    /// going that works, an end of one it hasn't heard or a task of its plan that ended unheard,
-    /// each of which will wake it.
+    /// Whether a thread works as the thread that opened it sees it: its turn, what it left running,
+    /// a limit it goes on after or a message queued for a place, and while nothing has stopped or
+    /// archived it, a thread it set going that works or waits for its turn, an end of one it hasn't
+    /// heard or a task of its plan that ended unheard, each of which will wake it.
     func works(_ chat: Chat) -> Bool {
         if let conversation = conversations[chat.id], conversation.working || conversation.waitingAfterQuit { return true }
-        if chat.resumeAt != nil { return true }
+        if chat.resumeAt != nil || chat.queuedAt != nil { return true }
         guard chat.agentID == nil, !chat.planHeld, !chat.archived else { return false }
-        if !untold(of: chat.id).isEmpty || !unheard(of: chat.id).isEmpty { return true }
+        if !untold(of: chat.id).isEmpty || !unheard(of: chat.id).isEmpty || queues(chat) { return true }
         return conversations.values.contains { $0.chat.openedBy == chat.id && $0.chat.turnFrom == chat.id && $0.chat.agentID == nil && works($0.chat) }
     }
 
@@ -106,32 +106,42 @@ extension AppModel {
         Task {
             wakeComing = false
             wakeLeads()
+            // The places the wakes didn't take go to what waits for one.
+            runPlans()
         }
     }
 
-    /// Each lead whose turn is over, with an end it hasn't heard of a thread that no longer works
-    /// or an ask that has waited its minute, is sent all it hasn't heard in one message: while the
-    /// engine is ready, the lead isn't stopped or archived, and the ceiling has room. One that
-    /// can't be yet is looked at again as the next thread's work ends.
-    func wakeLeads() {
-        guard engineState == .ready else { return }
+    /// The leads a wake is due to but for the ceiling: each whose turn is over, while the engine is
+    /// ready, that isn't stopped, archived or in a terminal block, with an end it hasn't heard of a
+    /// thread that no longer works or an ask that has waited its minute. The queue counts them
+    /// ahead of what it starts (Queued.swift).
+    func leadsToWake() -> [(lead: Chat, ended: [Chat], asks: [(thread: Chat, ask: PendingAsk)])] {
+        guard engineState == .ready else { return [] }
         var leads = Set(untoldByLead.keys)
         let asking = conversations.values.filter { conversation in conversation.waitingAsks.contains { asksDue.contains($0.requestId) } }
         leads.formUnion(asking.compactMap(\.chat.openedBy))
-        for id in leads {
+        return leads.compactMap { id in
             guard let lead = chat(withID: id) else {
                 untoldByLead[id] = nil
-                continue
+                return nil
             }
             guard lead.agentID == nil, !lead.archived, !lead.planHeld,
-                  conversations[id]?.running != true, conversations[id]?.waitingAfterQuit != true
-            else { continue }
-            guard conversations.values.count(where: \.running) + startingTasks.count < threadsAtOnce else { return }
+                  conversations[id]?.running != true, conversations[id]?.waitingAfterQuit != true, !heldInBlock(lead)
+            else { return nil }
             let ended = untold(of: id).compactMap(chat(withID:)).filter { !works($0) }.sorted { $0.title < $1.title }
             let asks = waitingAsks(under: id)
-            guard !ended.isEmpty || asks.contains(where: { asksDue.contains($0.ask.requestId) }) else { continue }
-            let text = wake(ended, asks, of: id)
-            guard whyTooLong(text, for: lead) == nil, !heldInBlock(lead), send(text, images: [], in: lead, internal: true) else { continue }
+            guard !ended.isEmpty || asks.contains(where: { asksDue.contains($0.ask.requestId) }) else { return nil }
+            return (lead, ended, asks)
+        }
+    }
+
+    /// Each lead a wake is due to is sent all it hasn't heard in one message, while the ceiling has
+    /// room. One that can't be yet is looked at again as the next thread's work ends.
+    func wakeLeads() {
+        for (lead, ended, asks) in leadsToWake() {
+            guard conversations.values.count(where: \.running) + startingTasks.count < threadsAtOnce else { return }
+            let text = wake(ended, asks, of: lead.id)
+            guard whyTooLong(text, for: lead) == nil, send(text, images: [], in: lead, internal: true) else { continue }
             for chat in ended { heard(chat) }
             for (_, ask) in asks {
                 asksTold.insert(ask.requestId)

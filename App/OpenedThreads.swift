@@ -63,6 +63,9 @@ extension AppModel {
         var mode: String?
         /// A level of its model's, which a plan's task names.
         var effort: String?
+        /// open_thread's own: at the ceiling the thread is made and queued, where a plan's task
+        /// waits as a task.
+        var queues = false
 
         init(parent: UUID, text: String) {
             self.parent = parent
@@ -79,6 +82,7 @@ extension AppModel {
             worktree = body["worktree"]?.bool ?? false
             task = body["task"]?.string?.nonEmpty
             mode = body["mode"]?.string?.nonEmpty
+            queues = true
         }
     }
 
@@ -181,7 +185,7 @@ extension AppModel {
     /// folder as it is when it asks for one, then made and sent its first message.
     func openThread(_ request: ThreadRequest) async throws -> (Chat, Opening) {
         await readModels(for: request)
-        let opening = try opening(for: request)
+        let opening = try opening(for: request, ceiling: !request.queues)
         var place: (path: String, branch: String)?
         if request.worktree {
             let slug = "t-" + UUID().uuidString.prefix(6).lowercased()
@@ -212,6 +216,10 @@ extension AppModel {
         if let model = chat.model { made["model"] = .string(model) }
         if let branch = chat.worktreeBranch { made["branch"] = .string(branch) }
         if let task = opening?.task { made["task"] = .string(task.name) }
+        if chat.queuedAt != nil {
+            made["queued"] = true
+            made["note"] = .string(queuedOpen)
+        }
         return .object(made)
     }
 
@@ -312,8 +320,9 @@ extension AppModel {
     func open(_ opening: Opening, _ request: ThreadRequest, in worktree: (path: String, branch: String)? = nil) throws -> Chat {
         // Again, since threads may have started while git made the worktree, and its task may
         // have been taken or deleted. Nothing from here to the send waits, so two opens can't
-        // both pass it.
-        try checkCeiling()
+        // both pass it. open_thread's thread waits for a place where a plan's task can't open.
+        let queued = request.queues && !hasPlace()
+        if !request.queues { try checkCeiling() }
         var task: PlanTask?
         if let (id, name, planned) = opening.task {
             let plan = ProjectPlan(planned)
@@ -356,6 +365,10 @@ extension AppModel {
         }
         let reason = request.reason.trimmingCharacters(in: .whitespacesAndNewlines)
         conversation(for: chat).threadAct(ThreadAct(act: .opened, by: false, thread: parent.id, title: parent.title, reason: reason))
+        if queued {
+            queue(request.text, in: chat, from: parent)
+            return chat
+        }
         guard send(request.text, images: [], in: chat, from: parent) else {
             if let (task, thread, state) = held {
                 task.thread = thread
@@ -420,12 +433,19 @@ extension AppModel {
         if busy, !agent.capabilities.steer {
             throw Refused(why: "\(thread.title) is working, and \(agent.agent) takes no message until its turn ends. Wait for it with wait_thread, then send this again.")
         }
-        if !busy { try checkCeiling() }
+        // A thread queued by another takes this one once it starts; one queued by this thread takes it with its own.
+        if !busy, thread.queuedAt != nil, thread.queuedFrom != chat.id {
+            throw Refused(why: "\(thread.title) is queued with another thread's message, and takes yours once it starts. Wait for that with wait_thread, then send this again.")
+        }
+        let queued = !busy && (thread.queuedAt != nil || !hasPlace())
         if let why = whyTooLong(text, for: thread) { throw Refused(why: why) }
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         conversation.threadAct(ThreadAct(act: .messaged, by: false, thread: chat.id, title: chat.title, reason: reason))
         if busy {
             sendIntoTurn(conversation.sentIntoTurn(text, images: []), in: thread, from: chat)
+        } else if queued {
+            queue(text, in: thread, from: chat)
+            return ["thread": .string(thread.title), "id": .string(thread.id.uuidString), "queued": true, "intoTurn": false, "note": .string(Self.queuedMessage)]
         } else if !send(text, images: [], in: thread, from: chat) {
             throw Refused(why: "OriCode couldn't start a turn in \(thread.title) just now.")
         }
@@ -452,10 +472,11 @@ extension AppModel {
             stopAgent(thread)
             return ["thread": .string(thread.title), "id": .string(thread.id.uuidString), "stopped": true]
         }
-        // With its turn over, what it left working is what there is to stop.
-        guard let conversation = conversations[thread.id], conversation.running || conversation.waitingAfterQuit || leftWorking(thread) else {
+        // With its turn over, what it left working is what there is to stop, or its queued message.
+        guard thread.queuedAt != nil || conversations[thread.id].map({ $0.running || $0.waitingAfterQuit }) == true || leftWorking(thread) else {
             throw Refused(why: "\(thread.title) isn't working, so there's nothing to stop.")
         }
+        let conversation = conversation(for: thread)
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         conversation.threadAct(ThreadAct(act: .stopped, by: false, thread: chat.id, title: chat.title, reason: reason))
         // A thread that stops its opener, or one above it, goes on itself.
@@ -511,6 +532,10 @@ extension AppModel {
         }
         if let conversation = conversations[id], conversation.working {
             answer["note"] = .string("Its turn has ended, but \(Self.leftRunning(conversation.heads)) still \(conversation.heads.list.count { !$0.ending } == 1 ? "runs" : "run"). Call wait_thread again to wait for that, or stop_thread to end it.")
+            return .object(answer)
+        }
+        if thread.queuedAt != nil {
+            answer["note"] = .string("It's queued: as many threads work as the user allows at once, and it starts when one stops. Call wait_thread again to wait for that.")
             return .object(answer)
         }
         if let resumeAt = thread.resumeAt {

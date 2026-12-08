@@ -84,6 +84,8 @@ extension AppModel {
         let conversation = conversation(for: chat)
         // Waiting on you from before a quit, the thread has no CLI to send into.
         guard !conversation.waitingAfterQuit else { return false }
+        // The user's own send waits for no place: a message queued there goes first.
+        if chat.queuedAt != nil { startQueued(chat) }
         if conversation.running || !conversation.waiting.isEmpty {
             // An agent that can't take a message mid-turn gets it after the turn, as ⌥Return would.
             guard agent(for: chat).capabilities.steer else {
@@ -434,6 +436,7 @@ extension AppModel {
             if chat.agentWorking { stopAgent(chat) }
             return
         }
+        unqueue(chat, byUser: sparing == nil)
         let conversation = conversation(for: chat)
         conversation.handBackQueue()
         // Held until it works again: nothing more of its plan starts and nothing wakes it.
@@ -470,10 +473,11 @@ extension AppModel {
     }
 
     /// Stop on a thread reaches what it started: each thread it set going stops too, what each
-    /// left running, and so on down, with a line in both saying so. Its workers and subagents
-    /// stop with its turn.
+    /// left running, and so on down, and one it queued leaves the queue, with a line in both saying
+    /// so. Its workers and subagents stop with its turn.
     func stopOpened(by chat: Chat, sparing: UUID? = nil) {
-        for other in setGoing(by: chat, sparing: sparing) {
+        let queued = queuedThreads().filter { $0.queuedFrom == chat.id && $0.openedBy == chat.id && $0.id != sparing }.map(conversation(for:))
+        for other in setGoing(by: chat, sparing: sparing) + queued {
             let thread = other.chat
             stop(in: thread, sparing: sparing)
             // After the stop, so a thread waiting from before a quit, which stops at once, says it now.
