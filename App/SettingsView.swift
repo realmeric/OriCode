@@ -617,7 +617,7 @@ private struct SourceControlPane: View {
         }
         SectionHeading("Threads on their own branch")
         SettingsCard {
-            SettingsRow(title: "Branch prefix", detail: "The next such thread's branch is \(prefix)t-1a2b3c, in .worktrees inside the project.") {
+            SettingsRow(title: "Branch prefix", detail: "The next such thread's branch is \(prefix)t-1a2b3c.") {
                 TextField("Branch prefix", text: $prefix, prompt: Text("None"))
                     .textFieldStyle(.roundedBorder)
                     .font(Type.mono)

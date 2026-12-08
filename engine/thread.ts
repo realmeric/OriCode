@@ -20,6 +20,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { within } from "./child.ts";
 import { cleanEnvironment, cliDebugFile } from "./claude.ts";
+import { awayFolder } from "./git.ts";
 import { sdk } from "./sdk.ts";
 import { adaptive, applied, type Applied } from "./models.ts";
 import { stepsEnded, subagentTranscript } from "./follow.ts";
@@ -82,6 +83,20 @@ export type Elsewhere = {
   /// from the Keychain.
   environment: (model?: string) => Promise<Record<string, string | undefined>>;
 };
+
+/// The folder's awayFolder, or none when the disk hasn't said within half a second: a stalled
+/// iCloud Drive must not hold a thread's start, and without it the lead is only asked again.
+async function awayWithin(cwd: string, limit = 500): Promise<string | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), limit);
+  });
+  try {
+    return await Promise.race([awayFolder(cwd).catch(() => undefined), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class Thread implements Session {
   readonly id: string;
@@ -192,6 +207,8 @@ export class Thread implements Session {
   private starting: Promise<void> | undefined;
   /// The running CLI's environment, for a fresh session started in its place; gone with the CLI.
   private env: Record<string, string | undefined> = {};
+  /// The running CLI's awayFolder, which it reads and edits as its own.
+  private away: string | undefined;
   /// Called once a turn has ended and the CLI sits idle.
   onIdle: (() => void) | undefined;
 
@@ -248,22 +265,26 @@ export class Thread implements Session {
     this.compactAt = this.elsewhere ? 0 : (params.compactAt ?? 0);
     if (!this.query || key !== this.key) {
       let env = cleanEnvironment();
-      if (this.elsewhere) {
-        const reading = this.elsewhere.environment(params.model);
-        this.starting = reading.then(
-          () => undefined,
-          () => undefined,
-        );
-        try {
-          env = await reading;
-        } finally {
-          this.starting = undefined;
-        }
+      // In a project iCloud Drive syncs, the worktrees of the threads it opens are out of its
+      // folder, and Claude Code would ask before each read of them that it makes there unasked.
+      const looking = awayWithin(params.cwd);
+      const reading = this.elsewhere?.environment(params.model);
+      // A second send meanwhile waits for both, and joins the CLI this one starts.
+      this.starting = Promise.all([reading, looking]).then(
+        () => undefined,
+        () => undefined,
+      );
+      let away: string | undefined;
+      try {
+        if (reading) env = await reading;
+        away = await looking;
+      } finally {
+        this.starting = undefined;
       }
       // Imported here, so start() keeps its place in the turn: the SDK is read at a thread's first send.
       this.launch ??= (await sdk()).query;
       this.close();
-      this.start(params, key, env);
+      this.start(params, key, env, away);
     } else {
       if (params.permissionMode !== this.mode) {
         await this.query.setPermissionMode(params.permissionMode);
@@ -509,13 +530,14 @@ export class Thread implements Session {
     this.subcalls.clear();
   }
 
-  private start(params: SendParams, key: string, env: Record<string, string | undefined>): void {
+  private start(params: SendParams, key: string, env: Record<string, string | undefined>, away?: string): void {
     const resume = params.sessionId ?? this.sessionId;
     this.resuming = resume ? params : undefined;
     this.fresh = !resume;
     log(`start thread=${this.id} cwd=${params.cwd} resume=${resume ?? "none"}`);
     this.key = key;
     this.env = env;
+    this.away = away;
     this.heads.cwd = params.cwd;
     this.mode = params.permissionMode;
     this.fast = params.fast ?? false;
@@ -536,6 +558,7 @@ export class Thread implements Session {
       prompt: inbox,
       options: {
         cwd: params.cwd,
+        additionalDirectories: away ? [away] : undefined,
         model: params.model,
         // Ultracode sets its own effort, xhigh, and an effort passed beside it turns it off.
         effort: ultra ? undefined : params.effort,
@@ -828,7 +851,7 @@ export class Thread implements Session {
     const env = this.env;
     this.close();
     event("session.lost", { threadId: this.id });
-    this.start(fresh, key, env);
+    this.start(fresh, key, env, this.away);
     this.started = false;
     this.push(fresh);
   }

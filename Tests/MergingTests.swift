@@ -83,6 +83,20 @@ struct MergingTests {
         #expect(refusal { try model.mergeTarget(x.id.uuidString, from: parent.id) } == "Name it plus's worktree isn't at \(x.cwd) any more.")
     }
 
+    @Test func aWorktreeOutOfTheProjectIsMergedAsOneInItAndThisBuildKeepsSuchWorktreesApart() throws {
+        let (model, parent, x, _) = try model()
+        let away = FileManager.default.temporaryDirectory.appending(path: "oricode-away-\(UUID().uuidString)/alpha-1a2b3c/t-x", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: away, withIntermediateDirectories: true)
+        x.cwd = away.path
+        let target = try model.mergeTarget(x.id.uuidString, from: parent.id)
+        #expect(target == ["id": .string(x.id.uuidString), "title": "Name it plus", "folder": .string(folder.path), "worktree": .string(away.path), "branch": "oricode/t-x"])
+        #expect(model.ownFolder(of: x) == away.path)
+        let worktrees = Build.worktrees.path
+        #expect(!worktrees.contains(" "))
+        #expect(worktrees.hasSuffix("/.oricode/\(Build.folder.replacing(" ", with: "-"))/worktrees"))
+        #expect(!worktrees.hasPrefix(Build.support.path))
+    }
+
     @Test func aThreadOnPlanOrTighterThanTheOneItMergesIsRefused() throws {
         let (model, parent, x, _) = try model()
         parent.permissionMode = "plan"

@@ -97,6 +97,7 @@ actor Engine {
         }
         // Where the engine keeps what it learned from Claude Code between launches.
         environment["ORICODE_CACHE"] = Build.support.appending(path: "Engine").path
+        environment["ORICODE_WORKTREES"] = Build.worktrees.path
         // Node keeps what it compiled of the engine and the Agent SDK there, so the next load
         // reads it instead of compiling it again: 14ms of the SDK's first load, which the first
         // turn waits on; the bundled engine starts no faster from it (K-392). One folder for each

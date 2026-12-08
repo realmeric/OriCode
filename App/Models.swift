@@ -252,6 +252,9 @@ enum Build {
     static let folder = Bundle.main.object(forInfoDictionaryKey: "OriCodeFolder") as? String ?? "OriCode"
     static var support: URL { URL.applicationSupportDirectory.appending(path: folder, directoryHint: .isDirectory) }
     static var logs: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/\(folder)", directoryHint: .isDirectory) }
+    /// Where the worktrees of a project iCloud Drive syncs are made, out of its reach: not a
+    /// cache, so nothing purges it, and with no space in its path, since builds run in a worktree.
+    static var worktrees: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path: ".oricode/\(folder.replacing(" ", with: "-"))/worktrees", directoryHint: .isDirectory) }
 }
 
 enum Store {

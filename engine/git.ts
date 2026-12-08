@@ -1,5 +1,7 @@
-import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, realpath, rmdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { run } from "./child.ts";
 import { sshAgent } from "./sshagent.ts";
 
@@ -203,34 +205,67 @@ export async function push(cwd: string): Promise<void> {
   await git(cwd, upstream ? ["push"] : ["push", "-u", "origin", "HEAD"]);
 }
 
+/// Whether iCloud Drive syncs `path`, its links followed: it's in ~/Library/Mobile Documents, or
+/// in ~/Desktop or ~/Documents while iCloud Drive's folder links to it, which is how Desktop &
+/// Documents keeps them. A project reached only through a link kept in a synced folder isn't.
+export async function synced(path: string, home = homedir()): Promise<boolean> {
+  const real = await realpath(path).catch(() => path);
+  const drive = join(home, "Library/Mobile Documents");
+  const linked = async (name: string) => {
+    const link = join(drive, "com~apple~CloudDocs", name);
+    return (await lstat(link).catch(() => null))?.isSymbolicLink() ? realpath(link).catch(() => null) : null;
+  };
+  const roots = [await realpath(drive).catch(() => drive), await linked("Desktop"), await linked("Documents")];
+  return roots.some((root) => root && (real === root || real.startsWith(`${root}/`)));
+}
+
+/// Where the worktrees of the repository `path` is in go when iCloud Drive syncs it, whose file
+/// provider cancels a checkout's reads mid-way: a folder for it under `away`, the app's own, named
+/// for its main worktree and that one's path, so a folder anywhere in it names the same one and two
+/// repositories of one name don't mix, with no space. None when it isn't synced, isn't a
+/// repository or the app named no folder, and its worktrees stay in `.worktrees`.
+export async function awayFolder(path: string, away = process.env.ORICODE_WORKTREES, home = homedir()): Promise<string | undefined> {
+  if (!away || !(await synced(path, home))) return undefined;
+  const listed = await git(path, ["worktree", "list", "--porcelain"]).catch(() => "");
+  const main = listed.match(/^worktree (.+)$/m)?.[1];
+  if (!main) return undefined;
+  const real = await realpath(main).catch(() => main);
+  return join(away, `${basename(real).replace(/\s+/g, "-")}-${createHash("sha1").update(real).digest("hex").slice(0, 6)}`);
+}
+
 /// A new branch checked out in `.worktrees/<slug>` inside the project, kept out of the
-/// project's status through .git/info/exclude rather than its .gitignore.
+/// project's status through .git/info/exclude rather than its .gitignore, or in the project's
+/// awayFolder when iCloud Drive syncs it.
 /// `at`, a commit on the opener's HEAD, is what its files start as: the branch starts at that HEAD
 /// and they come in uncommitted, so nothing of the folder it was made from goes up with a push of the branch unless
 /// someone commits it. A merge of the branch later takes `at` as where it began, kept under
 /// `baseRef` so git doesn't collect it.
-export async function addWorktree(root: string, slug: string, prefix = "oricode/", at?: string): Promise<{ path: string; branch: string }> {
+export async function addWorktree(root: string, slug: string, prefix = "oricode/", at?: string, away = process.env.ORICODE_WORKTREES, home = homedir()): Promise<{ path: string; branch: string }> {
   const { appendFile, readFile } = await import("node:fs/promises");
   const gitDir = (await git(root, ["rev-parse", "--git-common-dir"])).trim();
+  const folder = await awayFolder(root, away, home);
   const exclude = `${gitDir.startsWith("/") ? gitDir : `${root}/${gitDir}`}/info/exclude`;
   const current = await readFile(exclude, "utf8").catch(() => "");
-  if (!current.split("\n").includes("/.worktrees/")) {
+  if (!folder && !current.split("\n").includes("/.worktrees/")) {
     await appendFile(exclude, `${current.endsWith("\n") || !current ? "" : "\n"}/.worktrees/\n`);
   }
-  const path = `${root}/.worktrees/${slug}`;
+  const path = folder ? join(folder, slug) : `${root}/.worktrees/${slug}`;
   const branchName = `${prefix}${slug}`;
   // Before the worktree: git names a bad branch only after it has made the folder.
   await git(root, ["check-ref-format", "--branch", branchName]).catch(() => {
     throw new Error(`"${branchName}" isn't a name git takes for a branch. Change the prefix in Settings › Source control.`);
   });
-  await git(root, ["worktree", "add", "-b", branchName, path, ...(at ? [`${at}^`] : [])]);
+  await git(root, ["worktree", "add", "-b", branchName, path, ...(at ? [`${at}^`] : [])]).catch(async (error) => {
+    if (folder) await rmdir(folder).catch(() => {});
+    throw error;
+  });
   if (at) {
     try {
       await git(root, ["update-ref", baseRef(branchName), at]);
       await git(path, ["read-tree", "-u", "--reset", at]);
       await git(path, ["reset", "-q"]);
     } catch (error) {
-      await removeWorktree(root, path, branchName).catch(() => {});
+      await removeWorktree(root, path, branchName, away).catch(() => {});
       throw error;
     }
   }
@@ -272,10 +307,12 @@ export async function worktreeLoss(path: string, branchName: string): Promise<{ 
   return { dirty, unpushed };
 }
 
-export async function removeWorktree(root: string, path: string, branchName: string): Promise<void> {
+/// A worktree in an awayFolder takes the project's folder with it once it's empty, and no other.
+export async function removeWorktree(root: string, path: string, branchName: string, away = process.env.ORICODE_WORKTREES): Promise<void> {
   await git(root, ["worktree", "remove", "--force", path]);
   await git(root, ["branch", "-D", branchName]);
   await git(root, ["update-ref", "-d", baseRef(branchName)]).catch(() => {});
+  if (away && dirname(dirname(path)) === resolve(away)) await rmdir(dirname(path)).catch(() => {});
 }
 
 /// Where a worktree's branch began when it started with its opener's folder, outside refs/heads

@@ -2,7 +2,7 @@
 // the test calling the tools over MCP as its agent would and answering the app's events as the app
 // would, and the threads it opened as worktrees of a real repository.
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -26,13 +26,22 @@ async function call(url: string, name: string, args: object = {}): Promise<any> 
 
 /// A repository with one commit and an opener thread on a stand-in Codex working in it, with a
 /// way to open a thread in a worktree of its own and to answer the app's events as the app would.
-async function opener(t: { after: (fn: () => unknown) => void }) {
+/// With `synced`, the repository is in a ~/Documents iCloud Drive syncs, in a home faked as it lays
+/// one out, and the engine is given OriCode's folder for its worktrees.
+async function opener(t: { after: (fn: () => unknown) => void }, { synced = false } = {}) {
   const { bin, env } = await sandbox();
   const log = join(await mkdtemp(join(tmpdir(), "oricode-merge-logs-")), "codex.log");
   const standIn = new URL("./fixtures/codex-app-server.ts", import.meta.url).pathname;
   await writeFile(join(bin, "codex"), `#!/bin/sh\nexport CODEX_LOG='${log}'\ncase "$*" in\n  --version) echo "codex-cli 9.9.9" ;;\n  *) exec "${process.execPath}" "${standIn}" "$@" ;;\nesac\n`);
   await chmod(join(bin, "codex"), 0o755);
-  const cwd = await mkdtemp(join(tmpdir(), "oricode-merge-"));
+  const home = env.HOME!;
+  if (synced) {
+    await mkdir(join(home, "Library", "Mobile Documents", "com~apple~CloudDocs"), { recursive: true });
+    await mkdir(join(home, "Documents"));
+    await symlink(join(home, "Documents"), join(home, "Library", "Mobile Documents", "com~apple~CloudDocs", "Documents"));
+    env.ORICODE_WORKTREES = join(home, ".oricode", "OriCode", "worktrees");
+  }
+  const cwd = synced ? await mkdtemp(join(home, "Documents", "sums-")) : await mkdtemp(join(tmpdir(), "oricode-merge-"));
   git(cwd, "init", "-q", "-b", "main");
   git(cwd, "config", "user.name", "Stand-in");
   git(cwd, "config", "user.email", "stand-in@example.com");
@@ -81,7 +90,7 @@ async function opener(t: { after: (fn: () => unknown) => void }) {
     }
     return { answer: await calling, told };
   };
-  return { engine, cwd, url, open, merging, turn };
+  return { engine, cwd, url, open, merging, turn, away: env.ORICODE_WORKTREES };
 }
 
 /// Every file in the folder, worktrees left out, with what's in it, and git's own view of it.
@@ -182,6 +191,34 @@ test("a worktree opened from a folder starts with the folder as it is, and merge
   const plain = await open("t-plain", "Plain", cwd);
   assert.equal(git(plain, "rev-parse", "HEAD"), git(cwd, "rev-parse", "HEAD"));
   assert.equal(git(plain, "status", "--porcelain"), "");
+});
+
+test("in a project iCloud Drive syncs, threads' worktrees are made in OriCode's own folder, merge back from there, and take its folder with them", async (t) => {
+  const { cwd, open, merging, away } = await opener(t, { synced: true });
+  await writeFile(join(cwd, "README.md"), "# Sums\n\nAdds two numbers.\n");
+  const primes = await open("t-primes", "Write primes.py", cwd);
+  const words = await open("t-words", "Write words.sh");
+  const folder = join(primes, "..");
+  assert.equal(join(folder, ".."), away);
+  assert.equal(join(words, ".."), folder);
+  assert.equal(existsSync(join(cwd, ".worktrees")), false);
+  assert.equal(git(cwd, "status", "--porcelain"), " M README.md\n");
+  assert.equal(await readFile(join(primes, "README.md"), "utf8"), "# Sums\n\nAdds two numbers.\n");
+  await writeFile(join(primes, "primes.py"), "print([2, 3, 5, 7])\n");
+  await writeFile(join(words, "words.sh"), "wc -w README.md\n");
+
+  const first = await merging("merge_thread", { thread: "t-primes" });
+  assert.deepEqual([first.answer.merged, first.answer.files, first.answer.worktreeRemoved], [true, [{ path: "primes.py", added: 1, deleted: 0 }], true]);
+  assert.equal(existsSync(primes), false);
+  assert.equal(existsSync(folder), true);
+  const second = await merging("merge_thread", { thread: "t-words" });
+  assert.equal(second.answer.worktreeRemoved, true);
+  assert.equal(existsSync(folder), false);
+  assert.equal(await readFile(join(cwd, "primes.py"), "utf8"), "print([2, 3, 5, 7])\n");
+  assert.equal(await readFile(join(cwd, "words.sh"), "utf8"), "wc -w README.md\n");
+  assert.equal(await readFile(join(cwd, "README.md"), "utf8"), "# Sums\n\nAdds two numbers.\n");
+  assert.equal(git(cwd, "branch", "--list", "oricode/*"), "");
+  assert.equal(git(cwd, "worktree", "list").trim().split("\n").length, 1);
 });
 
 test("a merge that meets a conflict stays open with its hunks, is finished once they're settled, and nothing else merges meanwhile", async (t) => {
