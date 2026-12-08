@@ -113,6 +113,12 @@ struct PlanRunTests {
         }
     }
 
+    /// Waits for what a task the app set going does, as long as a Mac under load needs.
+    private func until(_ done: () throws -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(60)
+        while try !done(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
     @Test func aPlanThatRunsStartsItsFreeTasksAtOnceUnderTheCeiling() throws {
         UserDefaults.standard.set(6, forKey: AppModel.ceilingKey)
         defer { UserDefaults.standard.removeObject(forKey: AppModel.ceilingKey) }
@@ -523,7 +529,9 @@ struct PlanRunTests {
         let words = try opened("T2", in: model)
         for event in done(primes) + done(words) { model.route(event) }
         // Their first sends, which had no engine to go to, have failed before one starts.
-        try await Task.sleep(for: .milliseconds(200))
+        func failed() -> Bool { [primes, words].allSatisfy { model.conversation(for: $0).items.contains { $0.text == "Engine stopped." } } }
+        try await until(failed)
+        try #require(failed())
         try await model.engine.start(nodeOverride: nil)
         for (chat, slug) in [(primes, "t-primes"), (words, "t-words")] {
             let made = try await model.engine.request("worktree.add", ["cwd": .string(dir), "slug": .string(slug), "prefix": "oricode/"])
@@ -542,18 +550,6 @@ struct PlanRunTests {
         #expect(try !task("T1").unmerged)
         #expect(model.startable(try task("T3")))
 
-        // A later turn of its thread that adds nothing leaves it merged, and its owner hears it ended.
-        try task("T1").state = "working"
-        model.conversation(for: primes).userSent("Look again")
-        for event in done(primes) { model.route(event) }
-        #expect(try task("T1").unmerged)
-        var looked = 0
-        while try task("T1").unmerged, looked < 100 {
-            looked += 1
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(try !task("T1").unmerged && !task("T1").heard)
-
         // Merged, with a file left uncommitted in its worktree: not all of it is in.
         try git(dir, "merge", "-q", "--no-edit", "oricode/t-words")
         try "late\n".write(toFile: words.cwd + "/late", atomically: true, encoding: .utf8)
@@ -564,14 +560,19 @@ struct PlanRunTests {
         try git(words.cwd, "add", "-A")
         try git(words.cwd, "commit", "-q", "-m", "late")
         try git(dir, "merge", "-q", "--no-edit", "oricode/t-words")
+        // Each turn's end below is waited out, so no look at git is left running into the next step.
         for event in done(lead) { model.route(event) }
-        var waited = 0
-        while try task("T2").unmerged, waited < 100 {
-            waited += 1
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await until { try !task("T2").unmerged }
         #expect(try !task("T2").unmerged)
         #expect(model.startable(try task("T4")))
+
+        // A later turn of its thread that adds nothing leaves it merged, and its owner hears it ended.
+        try task("T1").state = "working"
+        model.conversation(for: primes).userSent("Look again")
+        for event in done(primes) { model.route(event) }
+        #expect(try task("T1").unmerged)
+        try await until { try !task("T1").unmerged }
+        #expect(try !task("T1").unmerged && !task("T1").heard)
         await model.engine.stop()
     }
 
