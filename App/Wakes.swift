@@ -116,7 +116,7 @@ extension AppModel {
     /// thread that no longer works or an ask that has waited its minute. The queue counts them
     /// ahead of what it starts (Queued.swift).
     func leadsToWake() -> [(lead: Chat, ended: [Chat], asks: [(thread: Chat, ask: PendingAsk)])] {
-        guard engineState == .ready else { return [] }
+        guard engineState == .ready, cutOff.isEmpty else { return [] }
         var leads = Set(untoldByLead.keys)
         let asking = conversations.values.filter { conversation in conversation.waitingAsks.contains { asksDue.contains($0.requestId) } }
         leads.formUnion(asking.compactMap(\.chat.openedBy))

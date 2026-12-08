@@ -11,9 +11,12 @@ extension AppModel {
     static let deniedMessage = "The user denied this. Tell them you stopped, and wait for what they want instead."
 
     /// Called as the app terminates, whatever asked it to: ⌘Q, the Dock, a logout, an update's
-    /// restart, or a SIGTERM. What's typed and not sent is kept for the next launch too.
+    /// restart, or a SIGTERM. What's typed and not sent is kept for the next launch too. A quit
+    /// takes the mark of the threads working away; the Mac logging out, restarting or shutting down
+    /// leaves it, and the next launch offers to go on as after a crash (CutOff.swift).
     func markCutOffTurns() {
-        for conversation in conversations.values { conversation.quitting() }
+        for conversation in conversations.values { conversation.quitting(marking: !poweringOff) }
+        leaveMark(standing: poweringOff)
         keepDrafts()
     }
 

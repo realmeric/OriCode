@@ -32,7 +32,11 @@ struct OriCodeApp: App {
                     delegate.runningCommands = { [model] in model.runningCommands }
                     delegate.endCommands = { [model] in model.endShells() }
                     delegate.markCutOffTurns = { [model] in model.markCutOffTurns() }
-                    delegate.dismissSheets = { [model] in model.askingMacAccess = false }
+                    delegate.dismissSheets = { [model] in
+                        model.askingMacAccess = false
+                        model.cutOffAside = true
+                    }
+                    delegate.restoreSheets = { [model] in model.cutOffAside = false }
                     delegate.closePhone = { [model] in model.phone.closing(as: .closed) }
                     delegate.phonePushed = { [model] info in model.phone.pushed(info) }
                     updates.say = { [model] line in model.say(line) }

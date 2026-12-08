@@ -453,6 +453,19 @@ final class AppModel {
     var resumeTask: Task<Void, Never>?
     /// The wait before each try at a turn the network ended, longer each time; a test's are short.
     @ObservationIgnored var retryWaits: [TimeInterval] = [30, 120, 480]
+    /// The threads the last launch left working when it died, offered once to go on; empty once
+    /// answered (CutOff.swift).
+    var cutOff: [UUID] = []
+    /// The offer taken down unanswered by a quit, which leaves it for the next launch; a quit
+    /// called off puts it back.
+    var cutOffAside = false
+    /// The mark of the threads working: read at this launch, what it last held, and no longer
+    /// written once OriCode is going.
+    @ObservationIgnored var markRead = false
+    @ObservationIgnored var markedWorking: Set<UUID> = []
+    @ObservationIgnored var markLeft = false
+    /// The Mac is logging out, restarting or shutting down.
+    @ObservationIgnored var poweringOff = false
     private var booted = false
     /// The old threads' titles have been asked for, which happens once a launch.
     @ObservationIgnored private var titlesAsked = false
@@ -709,6 +722,9 @@ final class AppModel {
             let visible = window.occlusionState.contains(.visible)
             MainActor.assumeIsolated { self?.windowVisible = visible }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poweringOff = true }
+        }
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         pressure.setEventHandler { [weak self, weak pressure] in
             guard let event = pressure?.data else { return }
@@ -863,6 +879,7 @@ final class AppModel {
     func boot() async {
         guard !booted else { return }
         booted = true
+        readCutOff()
         installEscapeMonitor()
         installPasteMonitor()
         installActionKeys()

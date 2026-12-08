@@ -695,8 +695,10 @@ extension AppModel {
         !NSApp.isActive || !onGlass(chat.id)
     }
 
-    /// Tells the engine whether any thread's turn is running, for App Nap.
+    /// Tells the engine whether any thread's turn is running, for App Nap, and the mark which
+    /// threads work, for a launch after a crash.
     func holdWhileWorking() {
+        markWorking()
         let busy = conversations.values.contains { $0.running }
         guard busy != holdingForTurns else { return }
         holdingForTurns = busy

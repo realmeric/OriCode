@@ -1315,11 +1315,12 @@ final class Conversation {
     /// OriCode is quitting while the thread works, which isn't a stop: the thread is marked for the
     /// next launch, and what has streamed so far is written down. Working is what the mark shows,
     /// a turn running or a subagent or background command out, since the CLI that ran them goes too.
-    func quitting() {
+    /// The Mac going down marks nothing: the next launch offers to go on, as after a crash (K-407).
+    func quitting(marking: Bool = true) {
         guard working else { return }
         writeUnderTurn()
         // A worker's turn goes with the engine that ran it, and the next launch reads it Stopped.
-        chat.quitMidTurn = chat.agentID == nil
+        chat.quitMidTurn = marking && chat.agentID == nil
         unsaved = true
         flush()
     }

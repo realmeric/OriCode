@@ -45,7 +45,8 @@ extension AppModel {
     /// leads owed a wake: every task that can start, from when it could, and every thread queued at
     /// the ceiling, from when it was (Queued.swift).
     func runPlans() {
-        guard engineState == .ready else { return }
+        // Nothing starts while the offer to continue what a death cut off waits on the user.
+        guard engineState == .ready, cutOff.isEmpty else { return }
         let ready = projects.flatMap(\.tasks).filter { task in
             guard let owner = task.owner.flatMap(chat(withID:)), !owner.archived, !owner.planHeld else { return false }
             return startable(task)
@@ -163,7 +164,7 @@ extension AppModel {
     /// and the threads it set going have been heard, and at launch, for work a quit ended.
     func planWorkEnded(_ id: UUID) {
         let tasks = projects.flatMap(\.tasks).filter { $0.thread == id && $0.owner != nil && $0.owner != id && $0.state == "working" }
-        guard !tasks.isEmpty, let chat = chat(withID: id), !works(chat), !chat.quitMidTurn,
+        guard !tasks.isEmpty, let chat = chat(withID: id), !works(chat), !chat.quitMidTurn, !cutOff.contains(id),
               conversations[id]?.endedByItself != false
         else { return }
         var worktrees: [PlanTask] = []
@@ -357,7 +358,7 @@ extension AppModel {
     /// Each owner with ends unheard hears them: in its wait_plan while it works, or else in a
     /// turn OriCode starts with them, when its last turn wasn't stopped.
     private func tellOwners() {
-        guard engineState == .ready else { return }
+        guard engineState == .ready, cutOff.isEmpty else { return }
         for owner in Set(projects.flatMap(\.tasks).compactMap(\.owner)) {
             let ended = unheard(of: owner)
             guard !ended.isEmpty else { continue }

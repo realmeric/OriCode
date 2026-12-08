@@ -288,6 +288,16 @@ struct RootView: View {
                 Text([reset.title ?? "One reset", reset.expiresAt.map { "good until \(Limit.time($0))" }].compactMap { $0 }.joined(separator: ", ") + ".")
             }
         }
+        .confirmationDialog(
+            model.cutOff.count == 1 ? "Continue “\(model.cutOff.first.flatMap(model.chat(withID:))?.title ?? "")”?" : "Continue \(model.cutOff.count) threads?",
+            isPresented: Binding(get: { !model.cutOff.isEmpty && !model.cutOffAside }, set: { if !$0, !model.cutOffAside { model.declineCutOff() } })
+        ) {
+            Button("Continue") { model.continueCutOff() }
+                .keyboardShortcut(.defaultAction)
+            Button("Not Now", role: .cancel) { model.declineCutOff() }
+        } message: {
+            Text(model.cutOff.count == 1 ? "It was working when OriCode stopped." : "They were working when OriCode stopped.")
+        }
         .alert(model.resetRefused ?? "", isPresented: Binding(get: { model.resetRefused != nil }, set: { if !$0 { model.resetRefused = nil } })) {
             Button("OK") {}
         }

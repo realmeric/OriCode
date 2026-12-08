@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var markCutOffTurns: (() -> Void)?
     /// Takes down the sheets SwiftUI puts up, which it would put back if AppKit ended them alone.
     var dismissSheets: (() -> Void)?
+    /// A quit that took a sheet down unanswered was called off, and the sheet comes back.
+    var restoreSheets: (() -> Void)?
     /// Tells a paired phone OriCode closed.
     var closePhone: (() -> Void)?
     /// A silent push from CloudKit: the phone wrote.
@@ -63,7 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = "Quitting OriCode stops \(list)."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            restoreSheets?()
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 
     // Every block's command is hung up, the way closing a terminal window would, and the jobs it

@@ -38,11 +38,11 @@ extension AppModel {
     }
 
     /// The message waits on its thread for a place. A thread already queued by the same sender takes
-    /// it after the one waiting, as one message.
-    func queue(_ text: String, in chat: Chat, from sender: Chat) {
+    /// it after the one waiting, as one message. With no sender it's OriCode's own, never drawn.
+    func queue(_ text: String, in chat: Chat, from sender: Chat?) {
         _ = queuedThreads()
         chat.queuedText = chat.queuedText.map { "\($0)\n\n\(text)" } ?? text
-        chat.queuedFrom = sender.id
+        chat.queuedFrom = sender?.id
         if chat.queuedAt == nil { chat.queuedAt = .now }
         chat.started = true
         queuedIDs?.insert(chat.id)
@@ -52,7 +52,9 @@ extension AppModel {
     /// A queued thread's turn starts, its message sent as its sender sent it.
     @discardableResult
     func startQueued(_ chat: Chat) -> Bool {
-        guard let text = chat.queuedText, send(text, images: [], in: chat, from: chat.queuedFrom.flatMap(self.chat(withID:))) else { return false }
+        guard let text = chat.queuedText,
+              send(text, images: [], in: chat, from: chat.queuedFrom.flatMap(self.chat(withID:)), internal: chat.queuedFrom == nil)
+        else { return false }
         clearQueued(chat)
         save()
         return true
