@@ -370,6 +370,19 @@ final class AppModel {
     @ObservationIgnored var startingTasks: Set<UUID> = []
     /// Threads the user stopped whose turn hasn't ended yet, so a task of a plan there says so.
     @ObservationIgnored var stoppedByUser: Set<UUID> = []
+    /// The threads whose end each lead hasn't heard, by the lead's id, read from the store once
+    /// (Chat.untoldEnd, Wakes.swift).
+    @ObservationIgnored var untoldEnds: [UUID: Set<UUID>]?
+    /// Each ask waiting on the user from a thread its opener set going, until the minute after
+    /// which it wakes the opener; called off when it's answered.
+    @ObservationIgnored var askWakes: [String: Task<Void, Never>] = [:]
+    /// Asks whose minute is up, and asks a lead has been told of, by their request id.
+    @ObservationIgnored var asksDue: Set<String> = []
+    @ObservationIgnored var asksTold: Set<String> = []
+    /// How long an ask waits on the user before it wakes the thread above the one that asks.
+    @ObservationIgnored var askGrace = Duration.seconds(60)
+    /// A look at the leads is coming, once what is under way now has settled.
+    @ObservationIgnored var wakeComing = false
     /// How many times an open pull request has been found with no checks yet.
     @ObservationIgnored var pullLooks: [String: Int] = [:]
     /// Which threads the drawer lists; not kept, so a launch shows them all.
@@ -889,6 +902,7 @@ final class AppModel {
             readReview()
             pickUpAfterQuit()
             movePlans()
+            wakeLeads()
             scheduleResumes()
             watchHeads()
             followAgents()

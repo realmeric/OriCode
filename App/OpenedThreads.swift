@@ -464,13 +464,15 @@ extension AppModel {
         return ["thread": .string(thread.title), "id": .string(thread.id.uuidString), "stopped": true]
     }
 
-    /// wait_thread: answered when the thread no longer works, its turn over and nothing it left
-    /// running still going, or with its state once the wait is up. workEnded wakes it; nothing polls.
+    /// wait_thread: answered when the thread no longer works, its turn over, nothing it left
+    /// running still going and no thread it set going at work, or with its state once the wait is
+    /// up. workEnded wakes it; nothing polls. A reply its opener gets here is heard, and no wake
+    /// tells it again.
     func wait(on named: String, from asking: UUID, within limit: Duration = .seconds(300)) async throws -> JSON {
         let (_, thread) = try other(named, from: asking, doing: "wait_thread")
         let id = thread.id
         // An ask of a thread it set going wakes the wait, whichever thread it waits on.
-        if conversations[id]?.working == true, asksHeld(by: asking).isEmpty {
+        if works(thread), asksHeld(by: asking).isEmpty {
             let key = UUID()
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 let timer = Task {
@@ -498,6 +500,8 @@ extension AppModel {
             if same.count > 10 { answer["sameFilesMore"] = .number(Double(same.count - 10)) }
         }
         if let conversation = conversations[id], conversation.running {
+            // An ask the opener has read of here wakes it no more.
+            if let ask = conversation.waitingAsk, holder(of: ask.requestId) == nil, thread.openedBy == asking { asksTold.insert(ask.requestId) }
             // An ask a third thread holds first is waiting on that thread, not the user.
             let asking = conversation.waitingAsk.map { ask in
                 holder(of: ask.requestId).map { "It's waiting on \($0.title), which set it going, to answer it." } ?? "It's waiting on the user to answer it."
@@ -509,7 +513,16 @@ extension AppModel {
             answer["note"] = .string("Its turn has ended, but \(Self.leftRunning(conversation.heads)) still \(conversation.heads.list.count { !$0.ending } == 1 ? "runs" : "run"). Call wait_thread again to wait for that, or stop_thread to end it.")
             return .object(answer)
         }
+        if let resumeAt = thread.resumeAt {
+            answer["note"] = .string("A limit stopped it, and it goes on by itself at \(Limit.time(resumeAt)). Call wait_thread again to wait for that.")
+            return .object(answer)
+        }
+        if works(thread) {
+            answer["note"] = .string("Its turn has ended, but threads it set going still work, and it's woken to hear them when they stop. Call wait_thread again to wait for that.")
+            return .object(answer)
+        }
         conversations[id]?.saveHeld()
+        if thread.openedBy == asking { heard(thread) }
         // A plan's owner that waited on a task's thread has heard how the task ended.
         for task in projects.flatMap(\.tasks) where task.thread == id && task.owner == asking && (task.state == "done" || task.state == "stuck") { task.heard = true }
         let container = context.container
@@ -541,18 +554,38 @@ extension AppModel {
         guard conversations[id]?.running != true else { return }
         interrupting.remove(id)
         if let chat = conversations[id]?.chat { passHeld(by: chat) }
+        owesEnd(id)
         planTurnEnded(id)
         workEnded(id)
     }
 
-    /// The one place a thread is heard to no longer work: its turn over and nothing it left
-    /// running still going. It comes as a turn ends and as the engine's heads change with the turn
-    /// over, so more than once for one end. The waits on it are answered now; a wait_plan the
-    /// thread had running itself is answered at its turn's end, which took the call with it.
+    /// The one place a thread is heard to no longer work: its turn over, nothing it left running
+    /// still going and no thread it set going still at work (works). It comes as a turn ends and
+    /// as the engine's heads change with the turn over, so more than once for one end. The waits
+    /// on it are answered now; a wait_plan the thread had running itself is answered at its turn's
+    /// end, which took the call with it. Its opener may have worked only for it, and so on up, and
+    /// a lead with an end it hasn't heard is woken.
     func workEnded(_ id: UUID) {
+        answerWaits(on: id, plans: true)
+        if let chat = chat(withID: id), !works(chat), let opener = chat.openedBy { workEnded(above: opener) }
+        wakeLeadsSoon()
+    }
+
+    /// A thread under this one no longer works: the waits on this one answer if it no longer
+    /// works either, and so on up.
+    func workEnded(above id: UUID) {
+        var next = chat(withID: id)
+        while let thread = next {
+            answerWaits(on: thread.id, plans: false)
+            guard !works(thread), let opener = thread.openedBy else { return }
+            next = chat(withID: opener)
+        }
+    }
+
+    private func answerWaits(on id: UUID, plans: Bool) {
         guard let waits = turnWaits[id] else { return }
-        let working = conversations[id]?.working == true
-        for (key, wait) in waits where wait.plan || !working {
+        let working = chat(withID: id).map(works) == true
+        for (key, wait) in waits where wait.plan ? plans : !working {
             wait.timer.cancel()
             wait.done.resume()
             turnWaits[id]?[key] = nil

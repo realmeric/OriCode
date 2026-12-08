@@ -585,9 +585,12 @@ extension AppModel {
         dropConversation(deleted)
         forgetComposer(of: deleted)
         SentPictures.standard.forget(thread: deleted)
+        heard(chat)
+        let opener = chat.openedBy
         context.delete(chat)
         save()
         planThreadDeleted(deleted)
+        if let opener { workEnded(above: opener) }
         guard wasSelected, !besideTakesWindow() else { return }
         // The next thread in the same project if there is one, so deleting doesn't switch projects.
         let rest = chats.filter { $0.id != deleted && $0.openedBy != deleted }

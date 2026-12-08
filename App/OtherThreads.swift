@@ -304,7 +304,7 @@ extension AppModel {
         }
         if conversation?.working == true { return "working" }
         if chat.resumeAt != nil { return "waiting for a limit to reset" }
-        return "idle"
+        return works(chat) ? "working" : "idle"
     }
 
     /// The threads a thread may list and read: its project's, once they've had a first message,

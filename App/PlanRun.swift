@@ -261,11 +261,6 @@ extension AppModel {
         }
     }
 
-    /// Stop on a thread that runs a plan holds it: nothing more starts until it works again.
-    func holdPlan(of chat: Chat) {
-        if !runTasks(of: chat.id).isEmpty { chat.planHeld = true }
-    }
-
     /// A task stuck stops what waits on it: its owner's transcript says so, with why.
     private func stuckLine(_ task: PlanTask) {
         guard task.state == "stuck", let owner = task.owner.flatMap(chat(withID:)) else { return }
@@ -444,7 +439,7 @@ extension AppModel {
     }
 
     /// A thread's last reply: from its conversation in memory, or the store.
-    private func lastReply(of thread: Chat) -> String? {
+    func lastReply(of thread: Chat) -> String? {
         if let conversation = conversations[thread.id], let text = Self.lastText(in: conversation) {
             // A cut one says its number, which its event has.
             guard text.count > OtherThreads.page,

@@ -65,6 +65,8 @@ test("a thread with no rays has the thread tools alone, is told it decides, and 
   assert.deepEqual(tools[0].inputSchema.required, ["title", "message", "reason"]);
   assert.match(opening, /CLAUDE\.md or AGENTS\.md: keep to it\./);
   assert.match(opening, /Ask the user first only where you aren't sure/);
+  // A lead needn't poll: it may end its turn and is woken with what its threads replied.
+  assert.match(opening, /you may end your turn: OriCode wakes you with one message when threads you opened stop working, get stuck or wait on the user/);
   assert.match((await call(url, "start_worker", { agent: "codex", task: "x" })).error, /isn't one of this thread's rays/);
 
   // The call waits on the app, which makes the thread and says what it made.

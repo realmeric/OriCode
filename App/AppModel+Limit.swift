@@ -107,7 +107,8 @@ extension AppModel {
         let waited = chat.resumeAt != nil
         withAnimation(Motion.fade) { conversation.cancelResume() }
         if waited, chat.owesOpener == true, !conversation.running, conversation.turnsEnded > 0 { tellOpener(of: chat, stopped: true) }
-        // A run task waiting on the reset won't go on now: it's stuck, and its owner hears.
-        if waited, !conversation.running { planTurnEnded(chat.id) }
+        // A thread waiting on the reset won't go on now: it's stuck, and its opener hears, as does
+        // the owner of a run task it works.
+        if waited, !conversation.running { turnEnded(chat.id) }
     }
 }

@@ -151,7 +151,7 @@ extension AppModel {
             conversation.userSent(text, previews: shown.map { $0.preview }, id: id)
             conversation.pictures?.keep(shown.map { $0.image }, thread: chat.id, message: id)
         }
-        chat.turnFrom = sender?.id
+        if !unseen { chat.turnFrom = sender?.id }
         planTurnStarts(in: chat)
         startTurn(in: chat, text: text, images: images, from: sender)
         return true
@@ -196,6 +196,8 @@ extension AppModel {
     /// with the thread's model, level, mode and speed.
     func startTurn(in chat: Chat, text: String, images: [ImageAttachment] = [], allowing grant: PendingAsk? = nil, from sender: Chat? = nil) {
         holdWhileWorking()
+        // How its turn before ended is nobody's news once it works again.
+        heard(chat)
         // The commands run from the shell prompt since Claude last read them go first.
         let (text, readShells) = withShells(text, in: chat)
         // No folder's own folder is the app's to keep there, whatever emptied the support folder.
@@ -434,13 +436,15 @@ extension AppModel {
         }
         let conversation = conversation(for: chat)
         conversation.handBackQueue()
-        holdPlan(of: chat)
+        // Held until it works again: nothing more of its plan starts and nothing wakes it.
+        chat.planHeld = true
         if sparing == nil { stoppedByUser.insert(chat.id) }
         stopOpened(by: chat, sparing: sparing)
         if !conversation.running, !conversation.waitingAfterQuit {
             for head in conversation.heads.list where !head.ending {
                 stop(head, in: chat)
             }
+            if sparing == nil { stoppedAfterTurn(chat) }
             return
         }
         if conversation.waitingAfterQuit {
@@ -577,7 +581,10 @@ extension AppModel {
            let asker = event.body["agentId"]?.string.flatMap({ agentThread($0, under: chat) }) {
             askers[requestId] = asker
         }
-        if event.name == "ask", let requestId = event.body["requestId"]?.string { routeAsk(requestId, in: chat) }
+        if event.name == "ask", let requestId = event.body["requestId"]?.string {
+            routeAsk(requestId, in: chat)
+            timeAsk(requestId, in: chat)
+        }
         if event.name == "ask.cancelled", let requestId = event.body["requestId"]?.string {
             askers[requestId] = nil
             release(requestId)

@@ -75,6 +75,7 @@ extension AppModel {
     func release(_ requestId: String) {
         askHolders[requestId] = nil
         holdDeadlines.removeValue(forKey: requestId)?.timer.cancel()
+        askSettled(requestId)
     }
 
     private func deadline(_ requestId: String, _ holder: UUID, after limit: Duration) -> Task<Void, Never> {

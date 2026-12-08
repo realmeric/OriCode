@@ -95,10 +95,16 @@ final class Chat {
     /// false. Nil for a thread opened before a line could wait, which tells at its first footer.
     var owesOpener: Bool?
     /// The thread whose open_thread or message_thread started its latest turn, nil when the user
-    /// did: Stop on that thread stops the turn, where a turn the user started stays theirs.
+    /// did: Stop on that thread stops the turn, where a turn the user started stays theirs. A turn
+    /// OriCode starts on its own keeps the one before it, as the work it goes on with.
     var turnFrom: UUID?
-    /// It runs a plan and the user stopped it: nothing more of its plan starts and nothing is sent
-    /// to it until it works again, across a quit too (PlanRun.swift).
+    /// How its latest turn ended, while the thread that set it going hasn't heard: `done`,
+    /// `stopped` when the user stopped it, or why it failed. Nil once heard, in wait_thread or in the
+    /// message that wakes that thread, and as a turn starts (K-398).
+    var untoldEnd: String?
+    /// It was stopped, by the user or another thread: nothing more of a plan it runs starts and
+    /// OriCode sends it nothing, the ends of the threads it set going included, until it works
+    /// again, across a quit too (PlanRun.swift, Wakes.swift).
     var planHeld: Bool = false
     /// The thread whose archive took it along, so restoring that one brings it back and one
     /// archived on its own stays.
