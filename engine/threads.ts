@@ -402,7 +402,8 @@ export class UserAsks {
 
   async act(name: string, args: Record<string, unknown>): Promise<unknown> {
     const reason = String(args.reason ?? "").trim();
-    if (!reason) throw new Error("Say why in `reason`, one line the user reads.");
+    const acts = menuTools.find((tool) => tool.name === name)?.inputSchema.required?.includes("reason");
+    if (!reason && acts) throw new Error("Say why in `reason`, one line the user reads.");
     const first = (await this.send(name, args, false)) as { change?: string };
     if (typeof first?.change !== "string") return first;
     if (!(await this.ask(first.change, reason))) throw new Error(`The user didn't allow it: ${first.change}. Don't ask again in this turn unless they tell you to.`);

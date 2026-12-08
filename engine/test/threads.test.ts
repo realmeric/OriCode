@@ -193,6 +193,30 @@ test("message_thread, wait_thread and stop_thread go to the app with the thread 
   await engine.end();
 });
 
+test("every menu tool goes to the app with only what its schema requires, and one that acts still wants its reason", async (t) => {
+  const { engine, turn, starts } = await codex(t);
+  await turn("parent");
+  const url: string = (await starts())[0].config["mcp_servers.oricode"].url;
+  const listed = (await mcp(url, "tools/list")).tools;
+  for (const { name } of menuTools) {
+    const { properties, required = [] } = listed.find((tool: { name: string }) => tool.name === name).inputSchema;
+    const args = Object.fromEntries(required.map((field: string) => {
+      const { type, enum: one } = properties[field];
+      return [field, one?.[0] ?? (type === "boolean" ? true : "x")];
+    }));
+    const from = engine.lines.length;
+    const calling = call(url, name, args);
+    // A refusal comes back with nothing asked of the app, so it ends the wait too.
+    const asked = await Promise.race([engine.until((line) => line.event === "oricode.act", from), calling.then((answer) => assert.fail(`${name}: ${answer.error}`))]);
+    assert.deepEqual([asked.tool, asked.args], [name, args]);
+    await engine.request("app.reply", { requestId: asked.requestId, result: { done: name } });
+    assert.deepEqual(await calling, { done: name });
+    if (required.includes("reason")) assert.deepEqual(await call(url, name, { ...args, reason: " " }), { error: "Say why in `reason`, one line the user reads." });
+  }
+  assert.deepEqual(menuTools.filter((tool) => !tool.inputSchema.required?.includes("reason")).map((tool) => tool.name), ["read_oricode"]);
+  await engine.end();
+});
+
 test("answer_ask goes to the app with the ask, what to do with it and the reason, and the app's answer is the tool's", async (t) => {
   const { engine, turn, starts } = await codex(t);
   await turn("parent");
