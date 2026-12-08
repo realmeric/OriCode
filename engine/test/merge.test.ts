@@ -36,6 +36,7 @@ async function opener(t: { after: (fn: () => unknown) => void }) {
   git(cwd, "init", "-q", "-b", "main");
   git(cwd, "config", "user.name", "Stand-in");
   git(cwd, "config", "user.email", "stand-in@example.com");
+  git(cwd, "config", "commit.gpgsign", "false");
   await writeFile(join(cwd, "sum.py"), "def sum(a, b):\n    return a + b\n\nprint(sum(2, 3))\n");
   await writeFile(join(cwd, "README.md"), "# Sums\n");
   git(cwd, "add", "-A");
@@ -391,3 +392,108 @@ test("a merge still open when the app quits is undone before the engine goes", a
   await engine.quit();
   assert.deepEqual(await folderState(cwd), before);
 });
+
+test("with keep_commits, commits that grow from HEAD come in by fast-forward as they are, beside the folder's own edits", async (t) => {
+  const { cwd, open, merging } = await opener(t);
+  // The opener's own edits, which the worktree starts with and the thread leaves uncommitted.
+  await writeFile(join(cwd, "README.md"), "# Sums\n\nThe opener's.\n");
+  await writeFile(join(cwd, "scratch.txt"), "the opener's\n");
+  const primes = await open("t-primes", "Write primes.py", cwd);
+  await writeFile(join(primes, "primes.py"), "print([2, 3])\n");
+  git(primes, "add", "primes.py");
+  git(primes, "commit", "-q", "-m", "Primes");
+  await writeFile(join(primes, "primes.py"), "print([2, 3, 5])\n");
+  git(primes, "commit", "-q", "-m", "One more prime", "primes.py");
+  const tip = git(primes, "rev-parse", "HEAD").trim();
+  const hashes = git(primes, "log", "--reverse", "--format=%h", "-2").trim().split("\n");
+
+  const kept = await merging("merge_thread", { thread: "t-primes", keep_commits: true });
+  assert.deepEqual(kept.answer, {
+    thread: "Write primes.py", id: "t-primes", branch: "oricode/t-primes", merged: true, by: "fast-forward",
+    commits: [{ hash: hashes[0], subject: "Primes" }, { hash: hashes[1], subject: "One more prime" }],
+    files: [{ path: "primes.py", added: 1, deleted: 0 }], summary: "1 file, +1 −0", worktreeRemoved: true,
+  });
+  assert.deepEqual([kept.told[1].summary, kept.told[1].unmerged], ["2 commits by fast-forward · 1 file, +1 −0", false]);
+  // The very commits, so a signature on them holds, and the folder's edits stay uncommitted.
+  assert.equal(git(cwd, "rev-parse", "HEAD").trim(), tip);
+  assert.equal(git(cwd, "status", "--porcelain"), " M README.md\n?? scratch.txt\n");
+  assert.equal(existsSync(primes), false);
+  assert.equal(git(cwd, "branch", "--list", "oricode/*"), "");
+
+  // A thread that committed nothing has nothing to bring in, and its worktree goes too.
+  const idle = await open("t-idle", "Look around");
+  const none = await merging("merge_thread", { thread: "t-idle", keep_commits: true });
+  assert.deepEqual([none.answer.by, none.answer.commits, none.answer.note, none.answer.worktreeRemoved], [undefined, [], "Its commits were in this folder's branch already.", true]);
+  assert.equal(existsSync(idle), false);
+});
+
+test("with keep_commits, commits the folder's branch has moved past come in by a merge commit, theirs kept as they are", async (t) => {
+  const { cwd, open, merging } = await opener(t);
+  const primes = await open("t-primes", "Write primes.py");
+  await writeFile(join(primes, "primes.py"), "print([2, 3, 5])\n");
+  git(primes, "add", "-A");
+  git(primes, "commit", "-q", "-m", "Primes");
+  const tip = git(primes, "rev-parse", "HEAD").trim();
+  await writeFile(join(cwd, "README.md"), "# Sums\n\nMoved on.\n");
+  git(cwd, "commit", "-q", "-am", "Moved on");
+  const before = git(cwd, "rev-parse", "HEAD").trim();
+  await writeFile(join(cwd, "sum.py"), "def sum(a, b):\n    return a+b\n\nprint(sum(2, 3))\n");
+
+  const kept = await merging("merge_thread", { thread: "t-primes", keep_commits: true });
+  assert.equal(kept.answer.by, "merge");
+  assert.deepEqual(kept.answer.commits, [{ hash: tip.slice(0, hashes(cwd)), subject: "Primes" }]);
+  assert.deepEqual(kept.answer.files, [{ path: "primes.py", added: 1, deleted: 0 }]);
+  assert.equal(kept.answer.worktreeRemoved, true);
+  assert.equal(kept.told[1].summary, "1 commit by merge · 1 file, +1 −0");
+  assert.deepEqual(git(cwd, "rev-parse", "HEAD^1", "HEAD^2").trim().split("\n"), [before, tip]);
+  assert.equal(git(cwd, "log", "-1", "--format=%s").trim(), "Merge branch 'oricode/t-primes'");
+  assert.equal(git(cwd, "status", "--porcelain"), " M sum.py\n");
+});
+
+test("keep_commits refuses, changing nothing, when the thread left work uncommitted, the folder's edits are in the way, or the commits conflict", async (t) => {
+  const { cwd, open, merging } = await opener(t);
+  const child = await open("t-child", "Rewrite sum.py");
+  await writeFile(join(child, "sum.py"), "print('rewritten')\n");
+  git(child, "commit", "-q", "-am", "Rewrite");
+  await writeFile(join(child, "left.txt"), "not committed\n");
+  const refused = async (pattern: RegExp) => {
+    const before = await folderState(cwd);
+    const answer = (await merging("merge_thread", { thread: "t-child", keep_commits: true })).answer;
+    assert.match(answer.error, pattern);
+    assert.deepEqual(await folderState(cwd), before);
+    assert.equal(existsSync(join(cwd, ".git", "MERGE_HEAD")), false);
+    assert.equal(existsSync(child), true);
+  };
+  await refused(/^Rewrite sum\.py has work it hasn't committed: left\.txt\. keep_commits brings commits alone/);
+  await rm(join(child, "left.txt"));
+
+  // On HEAD still: the folder's edit to a file the commits write is in the way, one elsewhere isn't.
+  await writeFile(join(cwd, "sum.py"), "print('the opener')\n");
+  await refused(/^This folder's own edits are in the way of Rewrite sum\.py's commits: sum\.py\. Commit them or set them aside/);
+  git(cwd, "commit", "-q", "-am", "The opener's");
+  // Moved on: a conflict is named and the folder stays as it was.
+  await refused(/^Rewrite sum\.py's commits conflict with this folder's branch in sum\.py, so nothing was merged[^]*rebase its branch onto main/);
+  git(cwd, "reset", "-q", "--hard", "HEAD~1");
+  await writeFile(join(cwd, "README.md"), "# Sums, committed\n");
+  git(cwd, "commit", "-q", "-am", "README");
+  await writeFile(join(cwd, "notes.txt"), "staged\n");
+  git(cwd, "add", "notes.txt");
+  await refused(/^This folder has staged files, notes\.txt, and git makes no merge commit over them/);
+  git(cwd, "reset", "-q");
+
+  // A merge commit whose signature is refused is taken back whole; the fast-forward signs nothing.
+  git(cwd, "config", "commit.gpgsign", "true");
+  git(cwd, "config", "gpg.format", "openpgp");
+  git(cwd, "config", "gpg.program", "false");
+  await refused(/^Signing the merge commit was refused, so nothing was merged and the folder is as it was\. Tell the user signing was refused/);
+  const ahead = await open("t-ahead", "Write primes.py");
+  await writeFile(join(ahead, "primes.py"), "print([2])\n");
+  git(ahead, "add", "-A");
+  git(ahead, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Primes");
+  assert.equal((await merging("merge_thread", { thread: "t-ahead", keep_commits: true })).answer.by, "fast-forward");
+});
+
+/// How long git abbreviates a hash in this repository.
+function hashes(cwd: string): number {
+  return git(cwd, "rev-parse", "--short", "HEAD").trim().length;
+}

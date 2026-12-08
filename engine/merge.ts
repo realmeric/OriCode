@@ -97,7 +97,7 @@ async function mergeBase(root: string, branch: string, tip: string): Promise<str
 /// its commits were cherry-picked, rebased or squashed onto it, so that bringing the branch in
 /// again would change nothing.
 export async function landed(path: string, branch: string, folder: string): Promise<boolean> {
-  if (await ownUncommitted(await top(path), branch)) return false;
+  if ((await ownUncommitted(await top(path), branch)).length) return false;
   const root = await top(folder);
   const tip = (await gitRun(root, ["rev-parse", "--verify", `${branch}^{commit}`])).trim();
   if (await gitRun(root, ["merge-base", "--is-ancestor", tip, "HEAD"]).then(() => true, () => false)) return true;
@@ -116,17 +116,100 @@ export async function landed(path: string, branch: string, folder: string): Prom
   return false;
 }
 
-/// Whether a worktree has uncommitted work of its thread's own: what differs from its HEAD, but
-/// for its opener's uncommitted edits it started with, which a thread may leave as they came.
-async function ownUncommitted(worktree: string, branch: string): Promise<boolean> {
+/// The files a worktree has uncommitted of its thread's own: what differs from its HEAD, but for
+/// its opener's uncommitted edits it started with, which a thread may leave as they came.
+async function ownUncommitted(worktree: string, branch: string): Promise<string[]> {
   const now = await snapshot(worktree);
   const head = (await gitRun(worktree, ["rev-parse", "HEAD^{tree}"])).trim();
-  if (now === head) return false;
+  if (now === head) return [];
   const started = (await gitRun(worktree, ["rev-parse", "--verify", "-q", `${baseRef(branch)}^{tree}`]).catch(() => "")).trim();
-  if (!started) return true;
   const changed = async (from: string) => (await gitRun(worktree, ["diff", "--name-only", "-z", "--no-renames", from, now])).split("\0").filter(Boolean);
+  if (!started) return changed(head);
   const fromStart = new Set(await changed(started));
-  return (await changed(head)).some((path) => fromStart.has(path));
+  return (await changed(head)).filter((path) => fromStart.has(path));
+}
+
+/// A thread's commits brought into the branch its opener's folder is on, as they are: how, and
+/// which. No `by` when they were in it already.
+export type Kept = { by?: "fast-forward" | "merge"; tip: string; commits: { hash: string; subject: string }[]; commitsMore?: number; files: Counted[] };
+
+/// Commits named in a kept merge's answer; the rest are counted.
+const keptCommits = 20;
+
+/// Brings `branch`'s commits into the branch `folder` is on as they are, so each keeps its hash
+/// and its signature: by fast-forward when they grow from its HEAD, and otherwise by a merge
+/// commit, which is the user's and signed as their commits are. Refuses, having changed nothing,
+/// when the thread has work of its own it hasn't committed, when the folder's own edits are where
+/// the commits write, and when they conflict with its branch; a merge commit git can't make, its
+/// signature refused say, is taken back.
+export async function keepCommits(folder: string, worktree: string, branch: string, name: string): Promise<Kept> {
+  const root = await top(folder);
+  const before = (await gitRun(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]).catch(() => "")).trim();
+  if (!before) throw new Error("This folder's repository has no commit yet, so nothing can be merged into it.");
+  const uncommitted = await ownUncommitted(await top(worktree), branch);
+  if (uncommitted.length) {
+    throw new Error(`${name} has work it hasn't committed: ${listed(uncommitted)}. keep_commits brings commits alone, so have it commit them, or merge without keep_commits, which commits them for it and brings everything in uncommitted.`);
+  }
+  const tip = (await gitRun(root, ["rev-parse", "--verify", `${branch}^{commit}`])).trim();
+  const ancestor = (of: string, to: string) => gitRun(root, ["merge-base", "--is-ancestor", of, to]).then(() => true, () => false);
+  if (await ancestor(tip, before)) return { tip, commits: [], files: [] };
+  const forward = await ancestor(before, tip);
+  const changed = async (from: string, to: string) => (await gitRun(root, ["diff", "--name-only", "-z", "--no-renames", from, to])).split("\0").filter(Boolean);
+  const instead = "merge without keep_commits, which brings its work in beside them uncommitted";
+  let result = tip;
+  if (!forward) {
+    const merged = await mergeTree(root, [before, tip]);
+    if (merged.conflicts.length) {
+      const onto = (await gitRun(root, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim() || before.slice(0, 12);
+      throw new Error(`${name}'s commits conflict with this folder's branch in ${listed(merged.conflicts)}, so nothing was merged and the folder is as it was. Merge without keep_commits, which leaves the conflicts open for you to settle, or have ${name} rebase its branch onto ${onto} and settle them there, then merge again.`);
+    }
+    // git makes no merge commit over staged files, wherever they are.
+    const staged = await changed("--cached", before);
+    if (staged.length) throw new Error(`This folder has staged files, ${listed(staged)}, and git makes no merge commit over them. Commit or unstage them, then merge again, or ${instead}.`);
+    result = merged.tree;
+  }
+  const written = new Set(await changed(before, result));
+  const inTheWay = (await changed(before, await snapshot(root))).filter((path) => written.has(path));
+  if (inTheWay.length) throw new Error(`This folder's own edits are in the way of ${name}'s commits: ${listed(inTheWay)}. Commit them or set them aside, then merge again, or ${instead}.`);
+  if (forward) {
+    await gitRun(root, ["merge", "--ff-only", "-q", tip]);
+  } else {
+    try {
+      await gitRun(root, ["merge", "--no-ff", "--no-commit", "-q", branch]);
+      await gitRun(root, ["commit", "--no-edit", "-q"]);
+    } catch (error) {
+      await gitRun(root, ["merge", "--abort"]).catch(() => {});
+      const said = (error as Error).message;
+      throw new Error(/failed to sign|couldn.t sign|failed to write commit object/i.test(said)
+        ? "Signing the merge commit was refused, so nothing was merged and the folder is as it was. Tell the user signing was refused, and merge again once it works, or merge without keep_commits, which makes no commit."
+        : `git couldn't make the merge commit, so nothing was merged and the folder is as it was: ${said}`);
+    }
+  }
+  const commits = (await gitRun(root, ["log", "--reverse", "--format=%h %s", tip, "--not", before])).split("\n").filter(Boolean);
+  return {
+    by: forward ? "fast-forward" : "merge",
+    tip,
+    commits: commits.slice(0, keptCommits).map((line) => ({ hash: line.slice(0, line.indexOf(" ")), subject: line.slice(line.indexOf(" ") + 1) })),
+    ...(commits.length > keptCommits ? { commitsMore: commits.length - keptCommits } : {}),
+    files: await counted(root, before, "HEAD"),
+  };
+}
+
+/// Ten paths, and how many more there are.
+function listed(paths: string[]): string {
+  return paths.slice(0, 10).join(", ") + (paths.length > 10 ? ` and ${paths.length - 10} more` : "");
+}
+
+/// What git makes of two sides merged, as a tree, without touching the folder: the files it met
+/// a conflict in, and its messages after them. Throws when git can't merge at all.
+async function mergeTree(root: string, sides: string[]): Promise<{ tree: string; conflicts: string[]; messages?: string[] }> {
+  const args = ["merge-tree", "--write-tree", "--name-only", "-z", ...sides];
+  const { stdout, stderr, error } = await runSettled("git", args, { cwd: root, env: { ...process.env, ...sshAgent(), GIT_TERMINAL_PROMPT: "0" }, timeout: gitDeadline(args), maxBuffer: 32 * 1024 * 1024 });
+  // 1 is a merge with conflicts; anything else is git failing.
+  if (error && error.code !== 1) throw new Error(stderr.trim() || error.message);
+  const [tree, ...rest] = stdout.split("\0");
+  const end = rest.indexOf("");
+  return { tree, conflicts: [...new Set(rest.slice(0, Math.max(0, end)))], messages: end < 0 ? undefined : rest.slice(end + 1) };
 }
 
 /// Merges `branch` into the folder `folder` is in. Throws, having written nothing, when git
@@ -138,14 +221,8 @@ export async function begin(folder: string, branch: string, label: string): Prom
   const tip = (await gitRun(root, ["rev-parse", "--verify", `${branch}^{commit}`])).trim();
   const base = await mergeBase(root, branch, tip);
   const ours = await snapshot(root);
-  const args = ["merge-tree", "--write-tree", "--name-only", "-z", `--merge-base=${base}`, ours, tip];
-  const { stdout, stderr, error } = await runSettled("git", args, { cwd: root, env: { ...process.env, ...sshAgent(), GIT_TERMINAL_PROMPT: "0" }, timeout: gitDeadline(args), maxBuffer: 32 * 1024 * 1024 });
-  // 1 is a merge with conflicts; anything else is git failing.
-  if (error && error.code !== 1) throw new Error(stderr.trim() || error.message);
-  const [merged, ...rest] = stdout.split("\0");
-  const end = rest.indexOf("");
-  const conflicts = [...new Set(rest.slice(0, Math.max(0, end)))];
-  const said = end < 0 ? new Map<string, Omit<Unmarked, "path">>() : saidOf(rest.slice(end + 1));
+  const { tree: merged, conflicts, messages } = await mergeTree(root, [`--merge-base=${base}`, ours, tip]);
+  const said = messages ? saidOf(messages) : new Map<string, Omit<Unmarked, "path">>();
   const paths = (await gitRun(root, ["diff", "--name-only", "-z", "--no-renames", ours, merged])).split("\0").filter(Boolean);
   await write(root, merged, paths);
   // git names each side by what it was given, a tree's id for the folder: the agent reads the
@@ -213,7 +290,12 @@ async function write(root: string, tree: string, paths: string[]): Promise<void>
 /// once conflicts are settled, from the folder as it is now.
 export async function cameIn(merge: Merge, now = merge.merged): Promise<Counted[]> {
   if (!merge.paths.length) return [];
-  const out = await gitRun(merge.root, ["diff", "--numstat", "-z", "--no-renames", merge.ours, now, "--", ...merge.paths.map((path) => `:(literal)${path}`)]);
+  return counted(merge.root, merge.ours, now, merge.paths);
+}
+
+/// Each file that differs between two trees or commits, with its lines added and deleted.
+async function counted(root: string, from: string, to: string, paths: string[] = []): Promise<Counted[]> {
+  const out = await gitRun(root, ["diff", "--numstat", "-z", "--no-renames", from, to, "--", ...paths.map((path) => `:(literal)${path}`)]);
   return out
     .split("\0")
     .filter(Boolean)

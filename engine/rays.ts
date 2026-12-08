@@ -12,7 +12,7 @@ import { diffArgs, gitRun, parsePatch, top } from "./review.ts";
 import { describe } from "./thread.ts";
 import { Hands, isMacTool, macTools, Pictured } from "./mac.ts";
 import { planTools, addTasks, waitPlan } from "./plan.ts";
-import { begin, cameIn, conflictsOf, ignoredLeft, keep, marked, snapshot, summary, undo, type Counted, type Merge } from "./merge.ts";
+import { begin, cameIn, conflictsOf, ignoredLeft, keep, keepCommits, marked, snapshot, summary, undo, type Counted, type Merge } from "./merge.ts";
 import { answerAsk, askApp, finishMerge, listThreads, loaded, longestTurnWait, menuToolNames, menuTools, mergeThread, messageThread, mostSuggested, openThread, readThread, stopThread, suggestThread, Unanswered, UserAsks, waitThread } from "./threads.ts";
 import { version } from "./version.ts";
 import { signingNow } from "./sshagent.ts";
@@ -1066,10 +1066,20 @@ export class Rays {
   /// A thread this one opened with a worktree: the app says where it is, once it has checked the
   /// thread is this one's and its turn is over; what's uncommitted there goes onto its branch, the
   /// branch comes into this thread's folder, and the app is told what came in, which removes the
-  /// worktree when nothing in it is left out.
+  /// worktree when nothing in it is left out. With keep_commits its commits come into the
+  /// folder's branch as they are instead, and nothing is committed for it.
   async mergeThread(args: Record<string, any>): Promise<unknown> {
     const named = required(args.thread, "Name the thread by its id, which list_threads gives.");
     const found = (await askApp("thread.merge", { threadId: this.threadId, thread: named })) as { id: string; title: string; folder: string; worktree: string; branch: string };
+    if (args.keep_commits === true) {
+      const { tip, ...kept } = await keepCommits(found.folder, found.worktree, found.branch, found.title);
+      const moved = (await git(found.folder, ["rev-parse", "--verify", "-q", found.branch]).catch(() => "")).trim() !== tip;
+      const ignored = await ignoredLeft(found.worktree, await top(found.folder)).catch(() => undefined);
+      const count = kept.commits.length + (kept.commitsMore ?? 0);
+      const how = kept.by ? `${count} ${count === 1 ? "commit" : "commits"} by ${kept.by}` : "Its commits were in already";
+      const told = (await askApp("thread.merged", { threadId: this.threadId, thread: found.id, files: kept.files, summary: `${how} · ${summary(kept.files)}`, unmerged: moved || ignored?.length !== 0, ignored: ignored ?? [] })) as Record<string, unknown>;
+      return { thread: found.title, id: found.id, branch: found.branch, merged: true, ...kept, summary: summary(kept.files), ...(kept.by ? {} : { note: "Its commits were in this folder's branch already." }), ...told };
+    }
     await commitAll(found.worktree, found.title);
     const merge = await begin(found.folder, found.branch, "this thread's folder");
     return this.bring(merge, found.title, { thread: found.title, id: found.id, branch: found.branch }, async (files) => {

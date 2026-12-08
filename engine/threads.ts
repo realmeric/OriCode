@@ -104,10 +104,14 @@ export const mergeThread = {
   name: "merge_thread",
   description:
     "Once its turn has ended, bring the work of a thread you opened with a worktree into your folder: what's uncommitted there is committed to its branch and merged, arriving uncommitted beside your edits for the user to review. Once nothing is left unmerged its worktree and branch go, and it works in your folder. " +
-    "On a conflict the merge stays open, each file's hunks marked as git marks them: settle them in the files, or ask the user which side where you can't tell, then call finish_merge, or finish_merge with undo. A merge still open when your turn ends is undone.",
+    "On a conflict the merge stays open, each file's hunks marked as git marks them: settle them in the files, or ask the user which side where you can't tell, then call finish_merge, or finish_merge with undo. A merge still open when your turn ends is undone. " +
+    "With keep_commits, its commits come into your folder's branch as they are, signatures and all, by fast-forward when they grow from your HEAD and by a merge commit otherwise, and the answer names each. It refuses, and nothing changes, when the thread left work uncommitted, your own edits are where its commits write, or they conflict, and says what to do instead.",
   inputSchema: {
     type: "object",
-    properties: { thread },
+    properties: {
+      thread,
+      keep_commits: { type: "boolean", description: "Bring its commits in as they are instead of its work uncommitted. False when left out." },
+    },
     required: ["thread"],
   },
 };
