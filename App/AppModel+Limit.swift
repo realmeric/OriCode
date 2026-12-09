@@ -70,7 +70,8 @@ extension AppModel {
         guard conversation.lostConnection, !conversation.running, event.body["stopReason"]?.string != "interrupted",
               !interrupting.contains(chat.id), tries < retryWaits.count, retryText(for: chat) != nil
         else {
-            chat.retries = nil
+            // Only a count that's there is cleared: nil written over nil leaves the turn's end unsaved.
+            if chat.retries != nil { conversation.cancelResume() }
             return
         }
         chat.retries = tries + 1
