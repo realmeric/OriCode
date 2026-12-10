@@ -65,6 +65,10 @@ public final class PhoneClient {
     /// The renewing of the lease, and the timed reads, while a thread is on screen.
     @ObservationIgnored private var watching: Task<Void, Never>?
     @ObservationIgnored private var watchedSince = ContinuousClock.now
+    /// When the last page came, which its pictures follow within seconds.
+    @ObservationIgnored private var pageAt = ContinuousClock.now
+    /// Pictures asked for by name, once each while their thread is on screen.
+    @ObservationIgnored private var picturesAsked: Set<String> = []
     /// The last watch command, which goes with the next: a Mac too old to know it never answers.
     @ObservationIgnored private var watchRecord: CKRecord.ID?
     /// Who answers for earlier pages when no Mac is behind the screen, in a screenshot.
@@ -295,7 +299,10 @@ public final class PhoneClient {
 
     /// A thread came on screen: its lease starts, and its conversation comes in behind what's known.
     public func watch(_ thread: UUID) {
-        if talk?.thread != thread { talk = ThreadTalk(thread: thread) }
+        if talk?.thread != thread {
+            talk = ThreadTalk(thread: thread)
+            picturesAsked = []
+        }
         keepWatching(thread, from: nil, opening: true)
     }
 
@@ -304,6 +311,7 @@ public final class PhoneClient {
     public func leave(_ thread: UUID) {
         guard talk?.thread == thread else { return }
         talk = nil
+        picturesAsked = []
         stopWatching()
     }
 
@@ -347,7 +355,8 @@ public final class PhoneClient {
         guard let talk, near?.connected != true, mac?.state ?? .awake == .awake else { return false }
         let status = threads[talk.thread]?.status
         let firstPage = talk.first == nil && ContinuousClock.now - watchedSince < Self.firstPageWait
-        return status == .working || status == .asking || firstPage || talk.asked != nil
+        let pictures = ContinuousClock.now - pageAt < Self.firstPageWait && !talk.missing.isEmpty
+        return status == .working || status == .asking || firstPage || pictures || talk.asked != nil
             || sent.values.contains { ThreadTalk.written($0, to: talk.thread) != nil && !$0.undelivered() }
     }
 
@@ -364,6 +373,7 @@ public final class PhoneClient {
     private func took(_ page: TalkPage) {
         guard let talk, talk.thread == page.thread else { return }
         talk.take(page)
+        pageAt = .now
         let waiting = sent.values.filter { ThreadTalk.written($0, to: page.thread) != nil }.sorted { $0.at < $1.at }
         let outgoing = waiting.compactMap { message in
             ThreadTalk.written(message, to: page.thread).map { Talk.Outgoing(id: message.id, text: $0, after: message.after) }
@@ -375,6 +385,11 @@ public final class PhoneClient {
     public func showForScreenshots(_ page: TalkPage) {
         if talk?.thread != page.thread { talk = ThreadTalk(thread: page.thread) }
         took(page)
+    }
+
+    /// A picture's bytes, for a made-up Mac in a screenshot.
+    public func showForScreenshots(picture id: String, _ data: Data) {
+        talk?.take(picture: id, data)
     }
 
     /// OriPass's asks, for a made-up Mac in a screenshot.
@@ -441,12 +456,16 @@ public final class PhoneClient {
             do {
                 let changes = try await sync.fetch()
                 guard sync === self.sync else { return }
-                for record in changes.changed { fetched(record) }
+                // Pages first, so a picture read with its page is one the rows want.
+                let pictures = changes.changed.filter { RecordName.picture(in: $0.recordID.recordName) != nil }
+                for record in changes.changed where RecordName.picture(in: record.recordID.recordName) == nil { fetched(record) }
+                for record in pictures { openPicture(record) }
                 for (id, type) in changes.deleted { gone(id, type: type) }
                 try? sync.tokenData?.write(to: tokenFile, options: .atomic)
                 let talks = changes.changed.allSatisfy { RecordName.isTalk($0.recordID.recordName) }
                 if !talks || !changes.deleted.isEmpty { writeCache() }
                 askForNudges()
+                await askForPictures()
             } catch ZoneSync.Gone.zone {
                 Self.logger.notice("the Mac's zone is gone")
                 forget()
@@ -455,6 +474,28 @@ public final class PhoneClient {
                 Self.logger.error("couldn't read: \(error.localizedDescription, privacy: .public)")
             }
         } while fetchAgain
+    }
+
+    /// The pictures the rows show that no read brought, asked for by name: those written before
+    /// this phone's last read, which a screen opened afresh names again.
+    private func askForPictures() async {
+        guard let talk, let sync, let paired else { return }
+        let ids = talk.missing.subtracting(picturesAsked)
+        guard !ids.isEmpty else { return }
+        picturesAsked.formUnion(ids)
+        let names = ids.map { CKRecord.ID(recordName: RecordName.picture(talk.thread, $0), zoneID: paired.zone) }
+        for record in (try? await sync.records(names)) ?? [] { openPicture(record) }
+    }
+
+    /// A picture of the thread on screen, into memory with its rows; any other's is let go.
+    private func openPicture(_ record: CKRecord) {
+        guard let (thread, id) = RecordName.picture(in: record.recordID.recordName), let talk, talk.thread == thread,
+              let key = paired?.state, let bytes = record.openPicture(key: key)
+        else {
+            if let file = (record[Field.file] as? CKAsset)?.fileURL { try? FileManager.default.removeItem(at: file) }
+            return
+        }
+        talk.take(picture: id, bytes)
     }
 
     /// A thread by what's known of it: its record, or what a notification said.

@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import ImageIO
 import Link
 import UIKit
 
@@ -39,7 +40,12 @@ extension Screens {
 
     static func talkThread(_ name: String, project: UUID) -> ThreadInfo {
         let working = name == "streaming" || name == "opened" || name == "new" || name == "waiting"
-        return ThreadInfo(id: talkID, project: project, title: name == "opened" ? "Characters: Hans and friends in OriCode" : "The whole conversation on the phone", agent: "claude",
+        let title = switch name {
+        case "opened": "Characters: Hans and friends in OriCode"
+        case "pictures": "Pictures on the phone"
+        default: "The whole conversation on the phone"
+        }
+        return ThreadInfo(id: talkID, project: project, title: title, agent: "claude",
                           status: name == "opened" ? .asking : working ? .working : .idle,
                           step: name == "streaming" ? "Writing" : name == "new" ? "Thinking" : nil, rays: working ? [0: "claude"] : [:],
                           reply: nil, pinned: false, updated: .now)
@@ -59,6 +65,8 @@ extension Screens {
             }
         case "streaming":
             stream(in: store)
+        case "pictures":
+            pictures(in: store)
         case "opened":
             store.showForScreenshots(TalkPage(thread: talkID, index: 0, lines: [
                 TalkLine(id: "task", kind: .task, text: "Build Characters in OriCode: Hans and the others get a folder of their own, their notes are imported, and a thread can start as one of them. Keep each voice distinct as they learn. Tell me when the first slice runs in Molten."),
@@ -85,6 +93,59 @@ extension Screens {
         default:
             break
         }
+    }
+
+    /// A message sent with a picture, a render an agent read and a reply's drawing, their bytes
+    /// read from the files `-Sent`, `-Render` and `-Drawing` name, made as the Mac makes them (HEIC
+    /// for the first two, PNG for the drawing, whose SVG is beside it as `.svg`). The simulator
+    /// reads the Mac's own disk.
+    @MainActor
+    private static func pictures(in store: PhoneClient) {
+        func path(_ flag: String) -> String? {
+            CommandLine.arguments.firstIndex(of: flag).flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil }
+        }
+        func picture(_ path: String?, id: String) -> (TalkPicture, Data)? {
+            guard let path, let data = FileManager.default.contents(atPath: path),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
+            else { return nil }
+            return (TalkPicture(id: id, width: width, height: height), data)
+        }
+        let svg = path("-Drawing").flatMap { try? String(contentsOfFile: $0.replacing(".png", with: ".svg"), encoding: .utf8) } ?? ""
+        let sent = path("-Sent").flatMap { picture($0, id: "sent") }
+        let render = path("-Render").flatMap { picture($0, id: "render") }
+        let drawing = picture(path("-Drawing"), id: TalkPicture.drawing(svg))
+        store.showForScreenshots(TalkPage(thread: talkID, index: 0, lines: [
+            TalkLine(id: "m", kind: .mine, text: "The thread screen on the phone, with the pictures in it this time.", count: 1, pictures: sent.map { [$0.0] }),
+            TalkLine(id: "t", kind: .tools, text: "Read design051/expand/05b-open-workflow.png", count: 1, pictures: render.map { [$0.0] }),
+            TalkLine(id: "a", kind: .agent, text: """
+            That's the workflow card open in the split layout. This is how a picture gets from the Mac to the phone:
+
+            ```svg
+            \(svg)
+            ```
+
+            Nothing of it is written to the phone's disk; it leaves iCloud when you leave the thread.
+            """, pictures: drawing.map { [$0.0] }),
+        ]))
+        // `-PicturesLate`: the bytes a few seconds behind their page, as iCloud brings them.
+        let late = CommandLine.arguments.contains("-PicturesLate")
+        Task { @MainActor in
+            if late { try? await Task.sleep(for: .seconds(8)) }
+            for shown in [sent, render, drawing].compactMap({ $0 }) { store.showForScreenshots(picture: shown.0.id, shown.1) }
+        }
+    }
+
+    /// Launched with `-OpenPicture`, the thread's first picture opens full screen; with `-Zoom` as
+    /// well, it's zoomed to its own pixels at its middle.
+    @MainActor
+    static func openPicture(in pictures: Pictures, from talk: ThreadTalk?) async {
+        guard CommandLine.arguments.contains("-OpenPicture") else { return }
+        try? await Task.sleep(for: .seconds(1.5))
+        let id = CommandLine.arguments.firstIndex(of: "-OpenPicture").flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil }
+        let shown = talk?.rows.flatMap { $0.line.pictures ?? [] } ?? []
+        pictures.open = shown.first { $0.id == id } ?? shown.first
     }
 
     /// A reply coming in as the Mac would send it, every two seconds.

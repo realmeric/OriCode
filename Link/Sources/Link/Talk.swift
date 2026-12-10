@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -29,8 +30,11 @@ public struct TalkLine: Codable, Equatable, Sendable, Identifiable {
     public var failed: Int
     /// An ask's request id.
     public var ask: String?
+    /// The pictures it shows: a message's, those a run of calls read, a reply's drawings. Nil from
+    /// a Mac that sends none.
+    public var pictures: [TalkPicture]?
 
-    public init(id: String, kind: Kind, text: String, count: Int = 0, calls: [String] = [], failed: Int = 0, ask: String? = nil) {
+    public init(id: String, kind: Kind, text: String, count: Int = 0, calls: [String] = [], failed: Int = 0, ask: String? = nil, pictures: [TalkPicture]? = nil) {
         self.id = id
         self.kind = kind
         self.text = text
@@ -38,7 +42,49 @@ public struct TalkLine: Codable, Equatable, Sendable, Identifiable {
         self.calls = calls
         self.failed = failed
         self.ask = ask
+        self.pictures = pictures
     }
+}
+
+/// A picture of a thread's, by the record that carries it, and its size in pixels as the Mac
+/// published it, so the phone lays it out before its bytes come.
+public struct TalkPicture: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var width: Int
+    public var height: Int
+
+    public init(id: String, width: Int, height: Int) {
+        self.id = id
+        self.width = width
+        self.height = height
+    }
+
+    /// The longest edge the Mac publishes: a landscape render zooms past an iPhone's width half
+    /// again before it softens, and an iPhone's own screenshot stays near its pixels.
+    public static let edge = 2048
+    /// What a picture's record carries in its box; anything bigger goes as a CKAsset.
+    public static let inline = 750_000
+    /// The most pictures one line carries, a run of reads say.
+    public static let perLine = 12
+
+    /// The size a picture of `width` by `height` is published at.
+    public static func published(width: Int, height: Int) -> (width: Int, height: Int) {
+        let scale = min(1, Double(edge) / Double(max(width, height, 1)))
+        return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
+    }
+
+    /// An id from what names a picture on the Mac: its file and when it changed, a message and
+    /// its place, or a drawing's source.
+    public static func id(_ key: String) -> String {
+        SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// A reply's `svg` block's picture, which both sides name from the block alone.
+    public static func drawing(_ svg: String) -> String {
+        id("svg\n" + svg.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    public var aspect: Double { Double(width) / Double(max(height, 1)) }
 }
 
 /// Part of a thread's conversation, oldest first by `index`. Every page but the newest is finished
@@ -71,7 +117,7 @@ public enum Talk {
     /// How much of a page a line takes, field names and all, by its text alone, so a page is cut
     /// in the same place however many times it's made.
     static func size(of line: TalkLine) -> Int {
-        line.text.utf8.count + line.calls.reduce(0) { $0 + $1.utf8.count + 3 } + 96
+        line.text.utf8.count + line.calls.reduce(0) { $0 + $1.utf8.count + 3 } + (line.pictures?.count ?? 0) * 80 + 96
     }
 
     /// The lines cut into pages, each filled up to `pageBytes` and holding one line at least.
@@ -204,6 +250,9 @@ public final class ThreadTalk {
     public private(set) var last: Int?
     /// The page asked for, until it's in hand.
     public private(set) var asked: Int?
+    /// Each picture's bytes as the Mac encoded them, by its id. In memory with the rest, and gone
+    /// with the screen.
+    public private(set) var pictures: [String: Data] = [:]
     @ObservationIgnored private var pages: [Int: [TalkLine]] = [:]
     @ObservationIgnored private var held: [String: Row] = [:]
 
@@ -243,6 +292,22 @@ public final class ThreadTalk {
         }
         held = kept
         if next.map(\.id) != rows.map(\.id) { rows = next }
+    }
+
+    /// A picture's bytes, kept only while a row shows it.
+    func take(picture id: String, _ data: Data) {
+        guard pictures[id] == nil, wanted.contains(id) else { return }
+        pictures[id] = data
+    }
+
+    /// The pictures the rows show.
+    var wanted: Set<String> {
+        Set(rows.flatMap { $0.line.pictures ?? [] }.map(\.id))
+    }
+
+    /// Those whose bytes haven't come.
+    public var missing: Set<String> {
+        wanted.subtracting(pictures.keys)
     }
 
     /// The words of a message sent to `thread`, from `sent`.

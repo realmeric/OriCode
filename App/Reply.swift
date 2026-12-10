@@ -60,8 +60,8 @@ struct Reply: View {
     }
 
     /// The text cut where each top-level block starts, as cmark finds them for MarkdownUI, tables
-    /// included.
-    static func split(_ text: String) -> [String] {
+    /// included. Off the main thread too, for the phone's drawings.
+    nonisolated static func split(_ text: String) -> [String] {
         var text = text
         // Where each line starts, in bytes, and whether one starts with a bracket after three
         // spaces at most, as a link definition does.

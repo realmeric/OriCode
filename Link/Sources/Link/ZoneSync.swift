@@ -139,6 +139,12 @@ public final class ZoneSync {
         return try await database.record(for: id)
     }
 
+    /// The records of these ids that are there, in one request.
+    public func records(_ ids: [CKRecord.ID]) async throws -> [CKRecord] {
+        requests += 1
+        return try await database.records(for: ids).values.compactMap { try? $0.get() }
+    }
+
     public nonisolated static func subscriptionID(_ zone: CKRecordZone.ID) -> String {
         "changes-\(zone.zoneName)"
     }

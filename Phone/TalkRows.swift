@@ -11,11 +11,11 @@ struct TalkRow: View {
         let line = row.line
         switch line.kind {
         case .mine:
-            MessageBubble(text: line.text, pictures: line.count)
+            MessageBubble(text: line.text, pictures: line.count, shown: line.pictures ?? [])
         case .task:
             TaskRow(text: line.text)
         case .agent:
-            MarkdownText(text: line.text)
+            MarkdownText(text: line.text, pictures: line.pictures ?? [])
         case .tools:
             ToolsRow(line: line)
         case .ask:
@@ -47,10 +47,12 @@ struct TalkRow: View {
     }
 }
 
-/// A message, a bubble on the right as on the Mac, with a mark for what went with it.
+/// A message, a bubble on the right as on the Mac, with the pictures that went with it over it, or
+/// a mark for them from a Mac that sends none.
 struct MessageBubble: View {
     let text: String
     var pictures = 0
+    var shown: [TalkPicture] = []
     var ink = Ink.primary
     /// Refused or never taken: the red mark Messages puts beside one undelivered.
     var undelivered = false
@@ -67,7 +69,14 @@ struct MessageBubble: View {
                     .foregroundStyle(Ink.red)
             }
             VStack(alignment: .trailing, spacing: 6) {
-                if pictures > 0 {
+                if !shown.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(shown) { picture in
+                            PictureTile(picture: picture)
+                                .frame(width: 96, height: 72)
+                        }
+                    }
+                } else if pictures > 0 {
                     Label("\(pictures)", systemImage: "photo")
                         .font(.footnote)
                         .foregroundStyle(Ink.secondary)
@@ -132,6 +141,10 @@ private struct ToolsRow: View {
             .foregroundStyle(Ink.secondary)
             .contentShape(.rect)
             .onTapGesture { if !line.calls.isEmpty { open.toggle() } }
+            if let pictures = line.pictures, !pictures.isEmpty {
+                PictureRow(pictures: pictures)
+                    .padding(.top, 4)
+            }
             if open {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(line.calls.enumerated()), id: \.offset) { _, call in

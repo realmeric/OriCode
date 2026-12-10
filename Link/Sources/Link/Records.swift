@@ -33,6 +33,9 @@ public enum Field {
     public static let phone = "phone"
     /// The Mac's answer to a command, sealed under that phone's key.
     public static let outcome = "outcome"
+    /// A picture too big for its box: the same sealed bytes as a CKAsset, the one field outside
+    /// encryptedValues, which can't hold an asset. Production's schema needs it deployed.
+    public static let file = "file"
 }
 
 /// One zone per Mac in the private database, since database subscriptions don't fire for the
@@ -61,9 +64,22 @@ public enum RecordName {
     public static func talk(_ thread: UUID, page: Int) -> String { "\(talkPrefix)\(thread.uuidString)-\(page)" }
     private static let talkPrefix = "talk-"
 
-    /// Whether a `Thread` record's name is a page of a conversation's.
+    /// Whether a `Thread` record's name is a page of a conversation's, or one of its pictures.
     public static func isTalk(_ name: String) -> Bool {
         name.hasPrefix(talkPrefix)
+    }
+
+    /// One of a watched thread's pictures, its sealed bytes in its box or, too big for a box, in
+    /// its file. Named as a page is, so an older phone takes it for a page that doesn't open.
+    public static func picture(_ thread: UUID, _ id: String) -> String { "\(talkPrefix)\(thread.uuidString)\(pictureMark)\(id)" }
+    private static let pictureMark = "-picture-"
+
+    /// The thread and the picture a record's name holds, when it's a picture's.
+    public static func picture(in name: String) -> (thread: UUID, id: String)? {
+        guard name.hasPrefix(talkPrefix), let mark = name.range(of: pictureMark),
+              let thread = UUID(uuidString: String(name[name.index(name.startIndex, offsetBy: talkPrefix.count)..<mark.lowerBound]))
+        else { return nil }
+        return (thread, String(name[mark.upperBound...]))
     }
     public static func ask(_ id: String) -> String { "ask-\(id)" }
     /// What OriPass leaves to the phone. An `Ask` record, as a page is a `Thread` one, and an old
@@ -406,6 +422,29 @@ extension CKRecord {
         guard let box = encryptedValues[field] as? Data else { throw Seal.Refused() }
         let label = field == Field.box ? recordType : "\(recordType).\(field)"
         return try Seal.open(type, from: box, key: key, type: label, name: recordID.recordName)
+    }
+
+    /// A picture's bytes, sealed as they are rather than as JSON, which would grow them by a third:
+    /// in the box when they fit, otherwise written to `spill` and sent as the record's file.
+    public func seal(picture bytes: Data, key: SymmetricKey, spill: URL) throws {
+        let sealed = try Seal.seal(bytes, key: key, type: recordType, name: recordID.recordName)
+        if sealed.count <= TalkPicture.inline {
+            encryptedValues[Field.box] = sealed
+        } else {
+            try sealed.write(to: spill)
+            self[Field.file] = CKAsset(fileURL: spill)
+        }
+    }
+
+    /// A picture's bytes, from its box or its file. The file CloudKit downloaded is deleted once
+    /// read: it is sealed, but a picture stays off the phone's disk as far as the app can keep it.
+    public func openPicture(key: SymmetricKey) -> Data? {
+        var sealed = encryptedValues[Field.box] as? Data
+        if sealed == nil, let file = (self[Field.file] as? CKAsset)?.fileURL {
+            sealed = try? Data(contentsOf: file)
+            try? FileManager.default.removeItem(at: file)
+        }
+        return sealed.flatMap { try? Seal.open($0, key: key, type: recordType, name: recordID.recordName) }
     }
 
     public func data(_ field: String) -> Data? {

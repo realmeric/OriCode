@@ -1,3 +1,4 @@
+import AppKit
 import CloudKit
 import CryptoKit
 import Foundation
@@ -19,6 +20,12 @@ extension PhoneLink {
         var from: Int?
         /// A digest of each page written, by page, so a page written once isn't written again.
         var written: [Int: Data] = [:]
+        /// The pictures in iCloud, by id, and those on their way.
+        var pictures: Set<String> = []
+        var making: Set<String> = []
+        /// When iCloud last refused each picture it refused: one isn't made and sent again within a
+        /// minute, which a streaming page would otherwise ask for every step.
+        var refused: [String: ContinuousClock.Instant] = [:]
         /// The thread's items as read from its stored events, while it isn't in memory.
         var stored: [Item]?
         var reading = false
@@ -35,11 +42,19 @@ extension PhoneLink {
         var lastWrite = ContinuousClock.now - .seconds(60)
         /// Where the requests stood when the first lease began, for the log of what rule 6 costs.
         var began: (at: ContinuousClock.Instant, requests: Int)?
+        /// Replies' drawings as the phone gets them, by id, and those WebKit is making.
+        var drawn: [String: PhonePicture.Drawn] = [:]
+        var drawing: Set<String> = []
+        /// Pictures to write, one at a time, and the writing.
+        var pictures: [(thread: UUID, picture: TalkPicture, source: PhonePicture.Source)] = []
+        var picturing: Task<Void, Never>?
     }
 
     /// A page's name for every page in iCloud, which `write` must not take for what left the set.
     var talkNames: Set<String> {
-        Set(talk.books.flatMap { thread, book in book.written.keys.map { RecordName.talk(thread, page: $0) } })
+        Set(talk.books.flatMap { thread, book in
+            book.written.keys.map { RecordName.talk(thread, page: $0) } + book.pictures.map { RecordName.picture(thread, $0) }
+        })
     }
 
     // MARK: The lease
@@ -72,7 +87,11 @@ extension PhoneLink {
         for (thread, book) in talk.books where !left.contains(thread) {
             pageIDs(thread, book).forEach(delete)
             talk.books[thread] = nil
-            Self.logger.notice("a lease ended, \(book.written.count) pages out of iCloud")
+            Self.logger.notice("a lease ended, \(book.written.count) pages and \(book.pictures.count) pictures out of iCloud")
+        }
+        if left.isEmpty {
+            talk.drawn = [:]
+            talk.pictures = []
         }
         sendNow()
         if left.isEmpty, let began = talk.began {
@@ -99,6 +118,7 @@ extension PhoneLink {
         let pages = talk.books.flatMap { pageIDs($0, $1) }
         talk.ending?.cancel()
         talk.waiting?.cancel()
+        talk.picturing?.cancel()
         talk = TalkState()
         return pages
     }
@@ -108,6 +128,7 @@ extension PhoneLink {
         talk.books = talk.books.mapValues { book in
             var book = book
             book.written = book.written.mapValues { _ in Data() }
+            book.pictures = []
             return book
         }
         publishTalk()
@@ -115,7 +136,8 @@ extension PhoneLink {
 
     private func pageIDs(_ thread: UUID, _ book: TalkBook) -> [CKRecord.ID] {
         guard let keys else { return [] }
-        return book.written.keys.map { CKRecord.ID(recordName: RecordName.talk(thread, page: $0), zoneID: keys.zone) }
+        let names = book.written.keys.map { RecordName.talk(thread, page: $0) } + book.pictures.map { RecordName.picture(thread, $0) }
+        return names.map { CKRecord.ID(recordName: $0, zoneID: keys.zone) }
     }
 
     // MARK: Publishing
@@ -173,7 +195,8 @@ extension PhoneLink {
         // What the thread that opened this one told it is no message of the user's.
         let task = chat.openedBy == nil ? nil : items.first { if case .user = $0 { true } else { false } }?.id
         let written = Set(book.written.filter { !$0.value.isEmpty }.keys)
-        let fold = TalkFold.Request(thread: thread, items: items, finished: book.finished, from: book.from, written: written, task: task, cwd: chat.cwd)
+        let fold = TalkFold.Request(thread: thread, items: items, finished: book.finished, from: book.from, written: written, task: task, cwd: chat.cwd,
+                                    drawn: talk.drawn)
         book.folding = true
         book.again = false
         talk.books[thread] = book
@@ -197,10 +220,88 @@ extension PhoneLink {
             book.written[page.index] = digest
             wrote = true
         }
+        for picture in folded.pages.flatMap({ $0.lines.flatMap { $0.pictures ?? [] } })
+        where !book.pictures.contains(picture.id) && !book.making.contains(picture.id)
+            && book.refused[picture.id].map({ ContinuousClock.now - $0 > .seconds(60) }) ?? true {
+            guard let source = folded.sources[picture.id] else { continue }
+            book.making.insert(picture.id)
+            talk.pictures.append((thread, picture, source))
+        }
         let again = book.again
         talk.books[thread] = book
         if wrote { sendNow() }
+        draw(folded.drawings)
+        writePictures()
         if again { publish(thread) }
+    }
+
+    // MARK: Pictures
+
+    /// A reply's drawings, made by the transcript's own WebKit press and taken to PNG off the main
+    /// thread; a page shows one once it's made, and the code where WebKit refused it.
+    private func draw(_ drawings: [String: String]) {
+        for (id, svg) in drawings where talk.drawn[id] == nil && !talk.drawing.contains(id) {
+            talk.drawing.insert(id)
+            Task {
+                let image = await DrawingPress.shared.draw(svg)
+                let pixels = image.flatMap { $0.representations.lazy.compactMap { ($0 as? NSBitmapImageRep)?.cgImage }.first }.map(Pixels.init)
+                let drawn = await Task.detached(priority: .utility) { pixels.map { PhonePicture.drawing($0.image, id: id) } ?? .refused }.value
+                talk.drawing.remove(id)
+                guard !talk.leases.threads.isEmpty else { return }
+                talk.drawn[id] = drawn
+                publishTalk()
+            }
+        }
+    }
+
+    /// A drawing's pixels, handed off the main thread to be made into PNG.
+    private struct Pixels: @unchecked Sendable {
+        let image: CGImage
+    }
+
+    /// Each picture in a request of its own, one after another: a few together could pass what a
+    /// request carries, and the pages shouldn't wait behind them.
+    private func writePictures() {
+        guard talk.picturing == nil, !talk.pictures.isEmpty else { return }
+        talk.picturing = Task { [weak self] in
+            while let next = self?.talk.pictures.first {
+                self?.talk.pictures.removeFirst()
+                await self?.write(next.picture, from: next.source, for: next.thread)
+            }
+            self?.talk.picturing = nil
+        }
+    }
+
+    private func write(_ picture: TalkPicture, from source: PhonePicture.Source, for thread: UUID) async {
+        defer { talk.books[thread]?.making.remove(picture.id) }
+        guard talk.books[thread] != nil, let sync, let keys else { return }
+        let bytes = await Task.detached(priority: .utility) { PhonePicture.make(source) }.value
+        let record = CKRecord(recordType: RecordType.thread, recordID: CKRecord.ID(recordName: RecordName.picture(thread, picture.id), zoneID: keys.zone))
+        let spill = FileManager.default.temporaryDirectory.appending(path: "\(Build.folder) Phone \(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: spill) }
+        guard let bytes, talk.books[thread] != nil, (try? record.seal(picture: bytes, key: keys.state, spill: spill)) != nil else { return }
+        await making?.value
+        do {
+            if let error = try await sync.write(saving: [record], deleting: []).values.first { throw error }
+            near?.tell()
+        } catch {
+            Self.logger.error("couldn't write a picture: \(error.localizedDescription, privacy: .public)")
+            talk.books[thread]?.refused[picture.id] = .now
+            return
+        }
+        // The lease ended while it went up: it comes straight out again.
+        guard talk.books[thread] != nil else {
+            _ = try? await sync.write(saving: [], deleting: [record.recordID])
+            return
+        }
+        talk.books[thread]?.pictures.insert(picture.id)
+    }
+
+    /// What the Mac reads back of a picture it wrote: nothing kept, and one no lease holds, left
+    /// from before a quit say, deleted.
+    func readBack(picture record: CKRecord, thread: UUID, id: String) {
+        if let file = (record[Field.file] as? CKAsset)?.fileURL { try? FileManager.default.removeItem(at: file) }
+        guard let book = talk.books[thread], book.pictures.contains(id) || book.making.contains(id) else { return delete(record.recordID) }
     }
 
     /// A thread that isn't in memory stays out of it: its events are read and folded on a context
@@ -231,11 +332,16 @@ enum TalkFold {
         let written: Set<Int>
         let task: UUID?
         let cwd: String
+        var drawn: [String: PhonePicture.Drawn] = [:]
     }
 
     struct Result: Sendable {
         var finished: [Range<Int>]
         var pages: [TalkPage]
+        /// Where each picture the pages show comes from.
+        var sources: [String: PhonePicture.Source] = [:]
+        /// Drawings the pages would show once made, by id.
+        var drawings: [String: String] = [:]
     }
 
     /// A line, and what's needed to cut a page after it.
@@ -245,6 +351,28 @@ enum TalkFold {
         let through: Int
         /// Whether its words can no longer change: nothing's still out on it, nothing waits.
         let settled: Bool
+        var shown = Shown()
+    }
+
+    /// The pictures a line shows, where each comes from, and the drawings it waits on.
+    struct Shown {
+        var pictures: [TalkPicture] = []
+        var sources: [String: PhonePicture.Source] = [:]
+        var drawings: [String: String] = [:]
+
+        mutating func add(_ source: PhonePicture.Source, id: String) {
+            guard pictures.count < TalkPicture.perLine, sources[id] == nil, let size = PhonePicture.size(of: source) else { return }
+            pictures.append(TalkPicture(id: id, width: size.width, height: size.height))
+            sources[id] = source
+        }
+    }
+
+    /// Where a fold reads pictures from: the thread's sent ones, and the drawings made so far.
+    struct Scope {
+        var task: UUID?
+        var cwd: String
+        var thread: UUID?
+        var drawn: [String: PhonePicture.Drawn] = [:]
     }
 
     static let callLength = 160
@@ -257,8 +385,10 @@ enum TalkFold {
     static func fold(_ request: Request) -> Result {
         var finished = request.finished
         var pages: [TalkPage] = []
+        var sources: [String: PhonePicture.Source] = [:]
+        let scope = Scope(task: request.task, cwd: request.cwd, thread: request.thread, drawn: request.drawn)
         let start = finished.last?.upperBound ?? 0
-        let lines = lines(of: request.items[min(start, request.items.count)...], task: request.task, cwd: request.cwd)
+        let lines = lines(of: request.items[min(start, request.items.count)...], in: scope)
         let cuts = Talk.cut(lines.map(\.line))
         let firstNew = finished.count
         var next = firstNew
@@ -278,25 +408,86 @@ enum TalkFold {
         let wanted = max(0, min(request.from ?? .max, next - Talk.openingPages))
         // Kept to the pages wanted, by a phone that hasn't read further up.
         pages.removeAll { $0.index < wanted }
+        for (offset, cut) in cuts.enumerated() where firstNew + offset >= wanted {
+            for folded in lines[cut] { sources.merge(folded.shown.sources) { $1 } }
+        }
         for index in wanted..<max(wanted, firstNew) where !request.written.contains(index) {
             let range = finished[index]
-            let held = Self.lines(of: request.items[min(range.lowerBound, request.items.count)..<min(range.upperBound, request.items.count)], task: request.task, cwd: request.cwd)
+            let held = Self.lines(of: request.items[min(range.lowerBound, request.items.count)..<min(range.upperBound, request.items.count)], in: scope)
             pages.append(TalkPage(thread: request.thread, index: index, lines: held.map(\.line)))
+            for folded in held { sources.merge(folded.shown.sources) { $1 } }
         }
-        return Result(finished: finished, pages: pages)
+        let drawings = lines.reduce(into: [String: String]()) { all, folded in all.merge(folded.shown.drawings) { $1 } }
+        return Result(finished: finished, pages: pages, sources: sources, drawings: drawings)
     }
 
     /// The items as the transcript folds them, thinking left out: Settings can leave it out on the
     /// Mac, and the phone has less room still.
     static func lines(of items: ArraySlice<Item>, task: UUID?, cwd: String) -> [Folded] {
+        lines(of: items, in: Scope(task: task, cwd: cwd))
+    }
+
+    static func lines(of items: ArraySlice<Item>, in scope: Scope) -> [Folded] {
         let places = Dictionary(items.indices.map { (items[$0].id, $0) }, uniquingKeysWith: { $1 })
         let entries = TranscriptEntry.fold(items, thinking: false)
         return entries.enumerated().compactMap { index, entry in
-            guard let line = line(of: entry, task: task, cwd: cwd) else { return nil }
-            // The last entry can still grow: a reply streaming, a run going on.
-            let settled = index < entries.count - 1 && settled(entry)
-            return Folded(line: line, through: (places[entry.last.id] ?? items.endIndex - 1) + 1, settled: settled)
+            guard var line = line(of: entry, task: scope.task, cwd: scope.cwd) else { return nil }
+            let shown = pictures(of: entry, in: scope)
+            if !shown.pictures.isEmpty { line.pictures = shown.pictures }
+            // The last entry can still grow: a reply streaming, a run going on. A reply whose
+            // drawing is being made is cut again once it's made.
+            let settled = index < entries.count - 1 && settled(entry) && shown.drawings.isEmpty
+            return Folded(line: line, through: (places[entry.last.id] ?? items.endIndex - 1) + 1, settled: settled, shown: shown)
         }
+    }
+
+    /// What an entry shows as pictures: a message's, the pictures a call or a run of them read,
+    /// a reply's drawings once made.
+    private static func pictures(of entry: TranscriptEntry, in scope: Scope) -> Shown {
+        var shown = Shown()
+        let items: [Item] = switch entry {
+        case .item(let item): [item]
+        case .run(let run): run
+        }
+        for item in items {
+            switch item {
+            case .user(let message, _, let images, _):
+                for index in images.indices {
+                    let kept = scope.thread.flatMap { SentPictures.standard.find(thread: $0, message: message, index: index) }
+                    shown.add(kept.map(PhonePicture.Source.file) ?? .bytes(images[index]), id: TalkPicture.id("sent\n\(message)\n\(index)"))
+                }
+            case .tool(_, let call):
+                guard let file = picture(readBy: call, cwd: scope.cwd),
+                      let about = try? FileManager.default.attributesOfItem(atPath: file.path) else { continue }
+                let changed = (about[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                shown.add(.file(file), id: TalkPicture.id("file\n\(file.path)\n\(changed)\n\(about[.size] as? Int ?? 0)"))
+            case .text(_, let text) where text.range(of: "svg", options: .caseInsensitive) != nil:
+                for block in Reply.split(text) {
+                    guard let drawing = Drawing.source(of: block), drawing.closed else { continue }
+                    let id = TalkPicture.drawing(drawing.svg)
+                    switch scope.drawn[id] {
+                    case .made(let picture, let png):
+                        shown.pictures.append(picture)
+                        shown.sources[id] = .made(png)
+                    case .refused:
+                        break
+                    case nil:
+                        shown.drawings[id] = drawing.svg
+                    }
+                }
+            default:
+                break
+            }
+        }
+        return shown
+    }
+
+    /// The file a call read, when it read a picture.
+    static func picture(readBy call: ToolCall, cwd: String) -> URL? {
+        guard call.kind == .read, call.result != nil, !call.isError, let file = call.file, !file.isEmpty else { return nil }
+        let path = NSString(string: file).expandingTildeInPath
+        let url = path.hasPrefix("/") ? URL(filePath: path) : URL(filePath: cwd, directoryHint: .isDirectory).appending(path: path)
+        return PhonePicture.kinds.contains(url.pathExtension.lowercased()) ? url : nil
     }
 
     private static func settled(_ entry: TranscriptEntry) -> Bool {

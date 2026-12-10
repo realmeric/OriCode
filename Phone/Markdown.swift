@@ -1,3 +1,4 @@
+import Link
 import SwiftUI
 
 /// An agent's reply in SwiftUI's own Text, block by block: paragraphs, headings, lists, quotes,
@@ -5,11 +6,13 @@ import SwiftUI
 /// so far, and each block's words are parsed once, so a reply growing parses its last block alone.
 struct MarkdownText: View {
     let text: String
+    /// The reply's drawings, as the Mac made them.
+    var pictures: [TalkPicture] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(MarkdownBlock.blocks(of: text).enumerated()), id: \.offset) { _, block in
-                BlockView(block: block)
+                BlockView(block: block, pictures: pictures)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -28,6 +31,8 @@ enum MarkdownBlock: Hashable {
     case list([Item])
     case quote(String)
     case code(String)
+    /// A closed `svg` block, which the Mac draws.
+    case drawing(String)
     case table([[String]])
     case rule
 
@@ -37,7 +42,7 @@ enum MarkdownBlock: Hashable {
         var items: [Item] = []
         var quote: [Substring] = []
         var rows: [[String]] = []
-        var fence: (marker: String, lines: [Substring])?
+        var fence: (marker: String, svg: Bool, lines: [Substring])?
 
         func close() {
             if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: "\n"))) }
@@ -54,14 +59,16 @@ enum MarkdownBlock: Hashable {
             let flat = line.drop { $0 == " " || $0 == "\t" }
             if let open = fence {
                 if flat.hasPrefix(open.marker), flat.drop(while: { $0 == "`" || $0 == "~" }).allSatisfy(\.isWhitespace) {
-                    blocks.append(.code(open.lines.joined(separator: "\n")))
+                    let code = open.lines.joined(separator: "\n")
+                    blocks.append(open.svg ? .drawing(code) : .code(code))
                     fence = nil
                 } else {
                     fence?.lines.append(line)
                 }
             } else if flat.hasPrefix("```") || flat.hasPrefix("~~~") {
                 close()
-                fence = (String(flat.prefix(3)), [])
+                let info = flat.drop { $0 == "`" || $0 == "~" }.split(whereSeparator: \.isWhitespace).first
+                fence = (String(flat.prefix(3)), info?.lowercased() == "svg", [])
             } else if flat.isEmpty {
                 close()
             } else if isRule(flat) {
@@ -129,9 +136,21 @@ enum MarkdownBlock: Hashable {
 
 private struct BlockView: View {
     let block: MarkdownBlock
+    let pictures: [TalkPicture]
 
     var body: some View {
         switch block {
+        case .drawing(let svg):
+            // On a card as the Mac draws it; one the Mac couldn't draw, or hasn't, is its code.
+            let id = TalkPicture.drawing(svg)
+            if let picture = pictures.first(where: { $0.id == id }) {
+                PictureRow(pictures: [picture])
+                    .padding(14)
+                    .background(Ink.card, in: .rect(cornerRadius: 14, style: .continuous))
+                    .accessibilityLabel("Drawing")
+            } else {
+                BlockView(block: .code(svg), pictures: [])
+            }
         case .paragraph(let text):
             Text(Inline.text(text))
                 .font(.body)

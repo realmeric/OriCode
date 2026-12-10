@@ -389,6 +389,9 @@ final class PhoneLink {
     }
 
     private func fetched(_ record: CKRecord) {
+        if let picture = RecordName.picture(in: record.recordID.recordName) {
+            return readBack(picture: record, thread: picture.thread, id: picture.id)
+        }
         known[record.recordID] = record
         switch record.recordType {
         case RecordType.phone: phoneWrote(record)

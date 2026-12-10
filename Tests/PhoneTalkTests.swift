@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import ImageIO
 import Link
 import SwiftData
 import Testing
@@ -165,5 +167,87 @@ struct PhoneTalkTests {
         let link = PhoneLink()
         #expect(link.talkNames.isEmpty)
         #expect(link.talk.ending == nil && link.talk.waiting == nil)
+    }
+
+    /// A picture of `width` by `height` on disk, as a render an agent read would be.
+    private func render(_ width: Int, _ height: Int) throws -> URL {
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 0.3, green: 0.2, blue: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).png")
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    private func read(_ path: String, result: String? = "", failed: Bool = false) -> Item {
+        .tool(id: UUID(), call: ToolCall(toolUseId: UUID().uuidString, name: "Read", input: ["file_path": .string(path)], result: result, isError: failed))
+    }
+
+    @Test func aPictureAnAgentReadIsOnItsLineAtAPhonesSize() throws {
+        let file = try render(3000, 1000)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let items = [read(file.path), read("/tmp/alpha/notes.md"), read(file.path, failed: true), text("Here.")]
+        let folded = TalkFold.fold(request(items))
+        let lines = folded.pages.flatMap(\.lines)
+        let pictures = try #require(lines.first?.pictures)
+        #expect(pictures.count == 1)
+        #expect(pictures[0].width == 2048 && pictures[0].height == 683)
+        #expect(lines.dropFirst().allSatisfy { $0.pictures == nil })
+        guard case .file(let source) = folded.sources[pictures[0].id] else {
+            Issue.record("no file for it")
+            return
+        }
+        #expect(source == file)
+        // Made, it's no longer than the edge, and smaller than the PNG it was.
+        let made = try #require(PhonePicture.make(.file(source)))
+        let image = try #require(CGImageSourceCreateWithData(made as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        #expect(image.width == 2048 && image.height == 683)
+        #expect(made.count < TalkPicture.inline)
+    }
+
+    @Test func aSentPictureShowsFromItsPreviewWhenNoFileWasKept() throws {
+        let preview = try Data(contentsOf: try render(240, 180))
+        let lines = TalkFold.lines(of: [.user(id: UUID(), text: "Look", images: [preview])], task: nil, cwd: "/tmp").map(\.line)
+        #expect(lines[0].count == 1)
+        #expect(lines[0].pictures?.map(\.width) == [240])
+    }
+
+    @Test func aReplysDrawingWaitsToBeMadeAndThenIsOnItsLine() async throws {
+        let reply = "A drawing:\n\n```svg\n\(DrawingTests.svg)\n```\n\nThat's it."
+        let items = [text(reply), text("After.")]
+        let waiting = TalkFold.fold(request(items))
+        let id = TalkPicture.drawing(DrawingTests.svg)
+        #expect(waiting.drawings == [id: DrawingTests.svg])
+        #expect(waiting.pages.flatMap(\.lines).allSatisfy { $0.pictures == nil })
+        #expect(waiting.finished.isEmpty)
+
+        let image = try #require(await DrawingPress.shared.draw(DrawingTests.svg))
+        let bitmaps = image.representations.compactMap { ($0 as? NSBitmapImageRep)?.cgImage }
+        let pixels = try #require(bitmaps.first)
+        let drawn = PhonePicture.drawing(pixels, id: id)
+        guard case .made(let picture, _) = drawn else {
+            Issue.record("not made")
+            return
+        }
+        #expect(picture.width == pixels.width && picture.height == pixels.height)
+        var made = request(items)
+        made.drawn = [id: drawn]
+        let shown = TalkFold.fold(made)
+        #expect(shown.drawings.isEmpty)
+        #expect(shown.pages.flatMap(\.lines).first?.pictures == [picture])
+        // One WebKit refused stays code, and waits on nothing.
+        made.drawn = [id: .refused]
+        let refused = TalkFold.fold(made)
+        #expect(refused.drawings.isEmpty && refused.pages.flatMap(\.lines).allSatisfy { $0.pictures == nil })
+    }
+
+    @Test func aPictureLeavesICloudWithItsLease() {
+        let link = PhoneLink()
+        let thread = UUID()
+        link.talk.books[thread] = PhoneLink.TalkBook(written: [0: Data()], pictures: ["render"])
+        #expect(link.talkNames == [RecordName.talk(thread, page: 0), RecordName.picture(thread, "render")])
     }
 }

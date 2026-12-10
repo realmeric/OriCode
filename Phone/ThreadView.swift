@@ -17,6 +17,9 @@ struct ThreadView: View {
     @State private var pinned = true
     /// Whether the top of what's in hand is in view, which asks for the pages before it.
     @State private var atTop = false
+    /// The thread's pictures as drawn, gone with the screen as its conversation is.
+    @State private var pictures = Pictures()
+    @Namespace private var zoom
     @FocusState private var typing: Bool
 
     private var thread: ThreadInfo? { store.thread(id) }
@@ -140,11 +143,19 @@ struct ThreadView: View {
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sentAt)
+        .environment(\.pictures, pictures)
+        .environment(\.pictureSpace, zoom)
+        .fullScreenCover(item: $pictures.open) { picture in
+            PictureViewer(picture: picture)
+                .environment(\.pictures, pictures)
+                .navigationTransition(.zoom(sourceID: picture.id, in: zoom))
+        }
         .task(id: id) { store.watch(id) }
         .onDisappear { store.leave(id) }
 #if DEBUG
         .task {
             typing = CommandLine.arguments.contains("-Typing")
+            await Screens.openPicture(in: pictures, from: talk)
             await Screens.scrollUp()
         }
 #endif
