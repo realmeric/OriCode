@@ -2,6 +2,45 @@
 
 Before 0.1.0, the first public release, a version was 0.0.N, where N was the number of its release card on KANBAN.md.
 
+## v0.5.9 "Watching over" - 2026-12-10
+
+### Lighter on the Mac, the battery and the plan
+
+- A stream wakes the app at most once a frame, whatever the model's speed: the engine gathers what arrives inside a frame into one message and the app plays it back at the pace it came. At 1,000 pieces a second the app's CPU is about a third of what it was.
+- A stream asks the display for the frames text needs: 60 a second plugged in, 30 or 40 on battery, 30 in Low Power Mode. On battery the window server spends about half the energy it did on the same stream.
+- A window out of sight does no work a frame, and a long reply costs a tenth of what it did to show each frame.
+- The engine starts as one bundled file: ready in about 105 ms instead of 165, at 25 MB instead of 63.
+- The app is about 1.8 MB smaller.
+- With a phone paired, the window no longer stops for up to a second while the phone's list is made, and the Mac stops checking for the phone's writes while it's locked or the window is hidden, unless the phone is waiting on an answer.
+- Idle agents let go of their memory sooner when several are open, the number of threads working at once follows the Mac's memory, and when macOS says memory is short every idle agent lets go at once and Everything Running says Memory low.
+- A Claude thread compacts itself when its context passes 200K, set or turned off in Settings › Conversation. Long threads were most of what a plan spent.
+- Every thread starts with about 9K fewer tokens: OriCode's menu, plan and Mac tools load when an agent looks for them, and its instructions are sent once.
+- A lead gives a part that only reads or searches to a subagent and opens a thread only for work that edits beside another, runs long or is yours to watch.
+
+### Threads that run threads
+
+- A lead can end its turn while its threads work. OriCode wakes it with one message when one of them ends, asks or gets stuck, carrying the reply it would have waited for, so a finished thread no longer sits unread while its lead watches another. A lead you stopped isn't woken.
+- A new thread or a message that would pass the number of threads working at once waits its turn instead of being refused, oldest first and in turn with a plan's tasks. It says Queued on Everything Running, can be stopped or deleted before it starts, and a quit doesn't lose it.
+- A thread whose turn ends with a command or a subagent still running counts as working until they end too. Its lead hears that it's finished only then, and its plan's task stays working, so what waits on it doesn't start early.
+- A plan's task counts as merged once its work is in the folder, whether merge_thread brought it in or git did, by a merge, a cherry-pick, a rebase or a squash, and what waits on it starts. A task set back to ready goes to its old thread while that thread is there, and a lead working a task of its own plan no longer sees it marked done each time its turn ends.
+- A lead can bring a thread's commits into your branch as they are, hashes and signatures kept. Unless it asks for that, work still arrives uncommitted for you to review.
+- A call that waits on your Allow, a first look at an app or a change that loosens what guards you, answers after a minute that you were asked, and the thread goes on. The card stays up: an Allow given later does what was asked, a Deny tells the thread, and nothing is ever allowed by time passing.
+- A Claude thread reads other threads and the plan without asking you, in any permission mode, while a tool that acts still asks. With Threads answer first off, a thread is told its threads' asks go to you, where it used to be told they'd come to it.
+- Threads in any project can take turns with something they share, a simulator or a television, through a lock they name. The next in line gets it the moment it's let go, and OriCode lets go for a thread that stops working, is stopped or is deleted.
+- A project in a folder iCloud Drive syncs keeps its threads' worktrees under `~/.oricode`, where iCloud can't cancel their checkouts. Other projects keep `.worktrees/`.
+
+### When something stops a thread
+
+- A turn a network error ended, "Couldn't reach Claude" among them, is sent again by itself, up to three times with a longer wait before each. The thread says it's waiting, as it does for a limit, its lead and its plan aren't told it stopped, and Stop calls the retries off.
+- When OriCode opens after a crash, a forced quit or a restart of the Mac cut threads off mid-turn, it offers once to continue them. Continue tells each that its processes are gone and to go on from where it was, leads last; left alone, nothing goes on by itself. A ⌘Q isn't a crash.
+- When OriPass refuses to sign for a thread, one notification names it and adds each thread that meets the refusal after, and one more says when signing works again. Nothing is sent into any thread.
+- A thread waits out a limit its subagent hit and goes on at the reset, as a thread does when it hits one itself.
+
+### OriCode on the iPhone
+
+- A thread on the phone shows its pictures where the Mac does: a render or screenshot an agent read, a picture sent with a message, and a reply's SVG drawing in place of its code. A tap opens one full screen, and pinch or a double tap zooms it.
+- When OriCode's pass with OriPass has ended, what OriPass asks reaches the phone with Renew beside Allow Once and Deny, and Renew extends the pass under Face ID. Allow Once and Renew need the phone unlocked; Deny doesn't. A request OriPass has closed says on the phone how it ended.
+
 ## v0.5.8 "Watching over" - 2026-11-18
 
 - A picture opens in a viewer of its own, sent, waiting in the composer or in the file viewer. Pinch, ⌘+ and ⌘− zoom it, ⌘0 fits it, a double click goes to its real pixels and back, and its menu shows it in Finder or opens it in Preview.
