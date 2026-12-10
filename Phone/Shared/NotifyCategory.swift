@@ -6,9 +6,13 @@ enum NotifyCategory {
     static let question = "question"
     static let reply = "reply"
     static let pass = "oripass"
+    /// OriPass's for a pass it holds, which Renew can stand again.
+    static let passRenew = "oripass-renew"
+    static let passes: Set<String> = [pass, passRenew]
     static let optionsPrefix = "options-"
 
     static let allow = "allow"
+    static let renew = "renew"
     static let deny = "deny"
     static let answer = "reply"
     static let optionPrefix = "option-"
@@ -23,9 +27,15 @@ enum NotifyCategory {
                 UNNotificationAction(identifier: deny, title: "Deny", options: [.destructive]),
             ], intentIdentifiers: []),
             UNNotificationCategory(identifier: question, actions: [], intentIdentifiers: []),
-            // OriPass's Allow opens the app, where Face ID signs with the key that answers to it.
+            // OriPass's yeses need the phone unlocked and open the app, where Face ID signs with
+            // the key that answers to it; Deny needs neither.
             UNNotificationCategory(identifier: pass, actions: [
-                UNNotificationAction(identifier: allow, title: "Allow", options: [.foreground]),
+                UNNotificationAction(identifier: allow, title: "Allow Once", options: [.authenticationRequired, .foreground]),
+                UNNotificationAction(identifier: deny, title: "Deny", options: [.destructive]),
+            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: passRenew, actions: [
+                UNNotificationAction(identifier: allow, title: "Allow Once", options: [.authenticationRequired, .foreground]),
+                UNNotificationAction(identifier: renew, title: "Renew", options: [.authenticationRequired, .foreground]),
                 UNNotificationAction(identifier: deny, title: "Deny", options: [.destructive]),
             ], intentIdentifiers: []),
             UNNotificationCategory(identifier: reply, actions: [

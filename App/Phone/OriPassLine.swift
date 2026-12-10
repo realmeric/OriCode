@@ -2,11 +2,12 @@ import Foundation
 import Link
 import os
 
-/// OriCode's end of OriPass's socket, as OriPass's card OP-88 writes it down: what OriPass would
-/// ask a finger for under a pass goes to the phone, and the phone's answer comes back through here
-/// as it was made. It carries a yes and can't make one: an approve holds the phone's signature,
-/// which OriPass checks against the key it registered with a finger. Nothing here is a
-/// conversation's ask, so no agent and no setting reaches it.
+/// OriCode's end of OriPass's socket, as OriPass's cards OP-88 and OP-91 write it down: what OriPass
+/// would ask a finger for under a pass, or under one it holds after its end, goes to the phone, and
+/// the phone's answer comes back through here as it was made. It carries a yes and can't make one:
+/// an approve or a renew holds the phone's signature, which OriPass checks against the key it
+/// registered with a finger. Nothing here is a conversation's ask, so no agent and no setting
+/// reaches it.
 ///
 /// The socket is there only while a pass stands and a phone is registered, or while OriPass's Add
 /// Phone waits, so not finding it is the usual state. It's looked for only while a phone is
@@ -29,9 +30,18 @@ final class OriPassLine {
         case refused(String)
     }
 
+    /// A request OriPass has closed, kept so the phone can say how it ended.
+    struct Closed {
+        var request: PassRequest
+        var came: Date
+        var closing: PassClosing
+    }
+
     nonisolated static let logger = Logger(subsystem: "com.realmeric.oricode", category: "oripass")
     static let retry: Duration = .seconds(5)
     static let registerLife: TimeInterval = 300
+    /// How long a closed request stays up for the phone to read its end.
+    static var closedLife: Duration = .seconds(60)
 
     /// `~/.oripass/approve.sock`; a Debug build launched with `-OriPassSocket <path>` takes that
     /// instead, so a check never meets the real one.
@@ -49,6 +59,8 @@ final class OriPassLine {
     private(set) var phone: Phone?
     /// Each request still open, and when it came.
     private(set) var requests: [String: (request: PassRequest, came: Date)] = [:]
+    /// Each request closed within the last minute, with how.
+    private(set) var closed: [String: Closed] = [:]
     private(set) var registering = Registering.idle
 
     @ObservationIgnored let path: String
@@ -56,6 +68,7 @@ final class OriPassLine {
     @ObservationIgnored private var folderWatch: DispatchSourceFileSystemObject?
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private var registerClock: Task<Void, Never>?
+    @ObservationIgnored private var closedClocks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var on = false
 
     init(path: String = OriPassLine.path) {
@@ -86,6 +99,9 @@ final class OriPassLine {
         connection?.cut()
         connection = nil
         lost()
+        for clock in closedClocks.values { clock.cancel() }
+        closedClocks = [:]
+        closed = [:]
     }
 
     private func look() {
@@ -197,10 +213,11 @@ final class OriPassLine {
             guard let request = PassRequest(line: said) else { return Self.logger.error("a request that didn't read") }
             requests[request.id] = (request, requests[request.id]?.came ?? .now)
         case "closed":
-            // Heard twice for an id, when a late approve is a replay.
+            // Heard twice for an id, when a late approve is a replay: the first end is the one kept.
             guard let id else { return }
-            requests[id] = nil
-            Self.logger.notice("a request closed: \(said["outcome"] as? String ?? "", privacy: .public) \(said["reason"] as? String ?? "", privacy: .public)")
+            let closing = PassClosing(outcome: said["outcome"] as? String ?? "", reason: said["reason"] as? String)
+            if let open = requests.removeValue(forKey: id) { keep(Closed(request: open.request, came: open.came, closing: closing)) }
+            Self.logger.notice("a request closed: \(closing.outcome, privacy: .public) \(closing.reason ?? "", privacy: .public)")
         case "registered":
             if case .sent(_, _, let sent) = registering, sent.fingerprint == said["fingerprint"] as? String {
                 phone = sent
@@ -216,10 +233,31 @@ final class OriPassLine {
         }
     }
 
+    /// A closed request stays a minute, then goes; one OriPass sends again in that time is open again.
+    private func keep(_ ended: Closed) {
+        let id = ended.request.id
+        closed[id] = ended
+        closedClocks[id]?.cancel()
+        closedClocks[id] = Task { [weak self] in
+            try? await Task.sleep(for: Self.closedLife)
+            guard !Task.isCancelled else { return }
+            self?.closed[id] = nil
+            self?.closedClocks[id] = nil
+        }
+    }
+
     /// The phone's yes, handed over as it came; only for a request OriPass sent and hasn't closed.
     func approve(_ id: String, signature: Data) -> Bool {
         guard requests[id] != nil else { return false }
         say(["type": "approve", "id": id, "signature": signature.base64EncodedString()])
+        return true
+    }
+
+    /// The phone's Renew, handed over as it came. Whether the pass is held, and whether the
+    /// signature is over the span and the hold's end OriPass sent, is OriPass's to say.
+    func renew(_ id: String, signature: Data) -> Bool {
+        guard requests[id] != nil else { return false }
+        say(["type": "renew", "id": id, "signature": signature.base64EncodedString()])
         return true
     }
 

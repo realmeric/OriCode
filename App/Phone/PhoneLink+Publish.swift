@@ -64,7 +64,7 @@ extension PhoneLink {
         guard let keys else { return }
         lastWrite = .now
         sentAsks = askIDs
-        pace(asking: !snapshot.asks.isEmpty || !snapshot.passes.isEmpty, working: snapshot.threads.values.contains { $0.status == .working })
+        pace(asking: !snapshot.asks.isEmpty || snapshot.passes.values.contains { $0.closed == nil }, working: snapshot.threads.values.contains { $0.status == .working })
         var wrote = 0
         func written<Info: Encodable>(_ type: String, _ name: String, _ info: Info) {
             guard let data = try? Self.coder.encode(info), sentBoxes[name] != data, let record = record(type, name) else { return }
@@ -92,9 +92,10 @@ extension PhoneLink {
         if wrote > 0 { sendNow() }
     }
 
-    /// Each thread's oldest ask and OriPass's, which is what `changed` compares to say one came or went.
+    /// Each thread's oldest ask and OriPass's, which is what `changed` compares to say one came or
+    /// went; a pass OriPass closed counts apart, so its end reaches the phone at once too.
     private var askIDs: [String] {
-        (model?.conversations.values.compactMap { $0.waitingAsk?.requestId } ?? []) + passAsks().values.map(\.id)
+        (model?.conversations.values.compactMap { $0.waitingAsk?.requestId } ?? []) + passAsks().values.map { $0.closed == nil ? $0.id : "\($0.id) closed" }
     }
 
     /// The record types the Mac writes and deletes as the set changes.

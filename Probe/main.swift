@@ -5,8 +5,8 @@
 // Launched with `-PairCode <code>` it pairs with OriCode Bridge's test code (PhoneLink+Test.swift).
 // It writes everything it holds to /tmp/oricode-probe-state.json whenever that changes, and takes
 // one command at a time from /tmp/oricode-probe-cmd.json: a Command.Action as JSON, or the words
-// fetch, unpair, watch <thread>, leave or earlier, or for OriPass, register or approve <id>, which
-// sign with a software key that stands in for the phone's enclave.
+// fetch, unpair, watch <thread>, leave or earlier, or for OriPass, register, approve <id> or
+// renew <id>, which sign with a software key that stands in for the phone's enclave.
 import AppKit
 import CryptoKit
 import Link
@@ -110,6 +110,11 @@ final class Probe: NSObject, NSApplicationDelegate {
                   let signature = try? passKey.signature(for: request.message).derRepresentation
             else { return }
             client.send(.approve(request: request.id, signature: signature))
+        case _ where word.hasPrefix("renew "):
+            guard let request = client.passes[String(word.dropFirst(6))]?.request,
+                  let signature = try? passKey.signature(for: request.renewMessage).derRepresentation
+            else { return }
+            client.send(.renew(request: request.id, signature: signature))
         case _ where word.hasPrefix("watch "):
             if let thread = UUID(uuidString: String(word.dropFirst(6))) { client.watch(thread) }
         default:

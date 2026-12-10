@@ -5,10 +5,10 @@ import Link
 import Testing
 @testable import OriCode
 
-/// What OriPass leaves to the phone, through the Mac: a fake OriPass speaking OP-88 on a socket of
-/// its own, never ~/.oripass, with a P-256 key standing in for the phone's, and commands sealed as
-/// a paired phone seals them. CloudKit's trip between is Link's to test; here the sealed command
-/// goes straight in.
+/// What OriPass leaves to the phone, through the Mac: a fake OriPass speaking OP-88 and OP-91 on a
+/// socket of its own, never ~/.oripass, with a P-256 key standing in for the phone's, and commands
+/// sealed as a paired phone seals them. CloudKit's trip between is Link's to test; here the sealed
+/// command goes straight in.
 @MainActor
 @Suite(.serialized)
 struct PhoneOriPassTests {
@@ -63,6 +63,20 @@ struct PhoneOriPassTests {
         return line
     }
 
+    /// OP-91's, for a pass OriPass holds after its end: a commit, ten minutes from now, with Renew
+    /// for eight hours and the hold ending in six days.
+    private func held(_ id: String = UUID().uuidString.lowercased()) -> [String: Any] {
+        var line = request(id)
+        line["act"] = "commit"
+        line["words"] = "OriCode wants to sign a git commit\nKey: Sunucu anahtarı\nAsked by: ssh-keygen › git › zsh › claude › OriCode\nIts pass ended at 03:00 and is held until 16 December, 19:00"
+        line["host"] = ""
+        line["hostKey"] = ""
+        line["expires"] = Date.now.addingTimeInterval(600).formatted(.iso8601)
+        line["renewFor"] = "8"
+        line["holdEnds"] = Date.now.addingTimeInterval(6 * 86_400).formatted(.iso8601)
+        return line
+    }
+
     nonisolated(unsafe) static let cardsRequest: [String: Any] = [
         "type": "request", "act": "stranger",
         "words": "OriCode wants to connect to buzul\nKey: Sunucu anahtarı\nGoing to: buzul\nHost key: SHA256:DemoDemoDemoDemoDemoDemoDemoDemoDemoDemoDem\nAsked by: ssh › zsh › claude › OriCode",
@@ -93,6 +107,58 @@ struct PhoneOriPassTests {
         return Data("oripass.approve.v1".utf8) + [0] + field(id) + field(nonce) + Data(SHA256.hash(data: shown))
     }
 
+    /// And for Renew, by OP-91's: its own tag, the same hash, then the span and the hold's end.
+    private func renewSigned(_ line: [String: Any]) -> Data {
+        func field(_ text: String) -> Data { let bytes = Data(text.utf8); return withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { Data($0) } + bytes }
+        let approval = signed(line)
+        let afterTag = approval.dropFirst("oripass.approve.v1".utf8.count + 1)
+        return Data("oripass.renew.v1".utf8) + [0] + afterTag + field(line["renewFor"] as? String ?? "") + field(line["holdEnds"] as? String ?? "")
+    }
+
+    /// What OriPass says to an answer, from its own copy of what it sent and the key it registered:
+    /// approved or renewed when the signature verifies over that answer's own bytes, and refused
+    /// otherwise; Renew for a pass that stands is `not-held`.
+    private func judged(_ answer: [String: Any], of line: [String: Any]) throws -> [String: Any] {
+        let id = try #require(answer["id"] as? String)
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: try #require((answer["signature"] as? String).flatMap { Data(base64Encoded: $0) }))
+        func closed(_ outcome: String, _ reason: String? = nil) -> [String: Any] {
+            var said: [String: Any] = ["type": "closed", "id": id, "outcome": outcome]
+            said["reason"] = reason
+            return said
+        }
+        switch answer["type"] as? String {
+        case "approve":
+            return enclave.publicKey.isValidSignature(signature, for: signed(line)) ? closed("approved") : closed("refused", "bad-signature")
+        case "renew":
+            guard line["renewFor"] as? String ?? "" != "" else { return closed("refused", "not-held") }
+            return enclave.publicKey.isValidSignature(signature, for: renewSigned(line)) ? closed("renewed") : closed("refused", "bad-signature")
+        default:
+            return closed("refused", "bad-signature")
+        }
+    }
+
+    /// The phone's answer to `line`, through the Mac to the fake OriPass, which judges it and closes
+    /// the request; what the phone then reads of its end.
+    private func answered(_ line: [String: Any], _ action: Command.Action) async throws -> PassClosing? {
+        let id = try #require(line["id"] as? String)
+        #expect(try command(action).ok)
+        let answer = try #require(await oriPass.hear())
+        #expect(answer["v"] as? Int == 1)
+        #expect(answer["id"] as? String == id)
+        oriPass.say(try judged(answer, of: line))
+        await until { link.passAsks()[RecordName.pass(id)]?.closed != nil }
+        return try phoneReads(id)?.closed
+    }
+
+    /// The pass's `Ask` record as the Mac writes it and the phone opens it.
+    private func phoneReads(_ id: String) throws -> PassAsk? {
+        let keys = try #require(link.keys)
+        guard let ask = link.snapshot().passes[RecordName.pass(id)] else { return nil }
+        let record = CKRecord(recordType: RecordType.ask, recordID: CKRecord.ID(recordName: RecordName.pass(id), zoneID: keys.zone))
+        try record.seal(ask, key: keys.state)
+        return try record.open(PassAsk.self, key: keys.state)
+    }
+
     // MARK: A request
 
     @Test func aRequestReachesThePhoneAndAYesGoesBackAsThePhoneMadeIt() async throws {
@@ -116,10 +182,11 @@ struct PhoneOriPassTests {
         #expect(carried == signature)
         #expect(enclave.publicKey.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: carried), for: signed(line)))
 
-        // `closed` is what ends it, heard twice when a late approve is a replay.
+        // `closed` is what ends it, heard twice when a late approve is a replay; the first end is
+        // the one the phone reads.
         oriPass.say(["type": "closed", "id": id, "outcome": "approved"])
-        await until { link.passAsks().isEmpty }
-        #expect(link.passAsks().isEmpty)
+        await until { link.passAsks()[RecordName.pass(id)]?.closed != nil }
+        #expect(link.passAsks()[RecordName.pass(id)]?.closed == PassClosing(outcome: "approved"))
         oriPass.say(["type": "closed", "id": id, "outcome": "refused", "reason": "replay"])
         #expect(try !command(.approve(request: id, signature: signature)).ok)
         #expect(await oriPass.hear(within: .milliseconds(300)) == nil)
@@ -187,13 +254,134 @@ struct PhoneOriPassTests {
         #expect(link.oriPass.reachable)
     }
 
+    // MARK: A held pass
+
+    @Test func holdingAPassRenewVerifiesAndThePhoneHearsItRenewed() async throws {
+        try await connected()
+        let line = held()
+        let id = try #require(line["id"] as? String)
+        oriPass.say(line)
+        await until { !link.passAsks().isEmpty }
+        let shown = try #require(try phoneReads(id)?.request)
+        #expect(shown.renewal == PassRenewal(hours: "8", holdEnds: line["holdEnds"] as? String ?? ""))
+        #expect(shown.expired(now: .now.addingTimeInterval(590)) == false)
+
+        let signature = try enclave.signature(for: shown.renewMessage).derRepresentation
+        let closing = try await answered(line, .renew(request: id, signature: signature))
+        #expect(closing == PassClosing(outcome: "renewed"))
+        #expect(closing?.words == "Renewed.")
+        // Closed, it can't be answered again, and nothing more reaches OriPass.
+        #expect(try command(.renew(request: id, signature: signature)).reason == "No longer waiting")
+        #expect(await oriPass.hear(within: .milliseconds(300)) == nil)
+    }
+
+    @Test func allowOnceStillVerifiesOnAHeldPass() async throws {
+        try await connected()
+        let line = held()
+        let id = try #require(line["id"] as? String)
+        oriPass.say(line)
+        await until { !link.passAsks().isEmpty }
+        let shown = try #require(link.passAsks()[RecordName.pass(id)]?.request)
+        let closing = try await answered(line, .approve(request: id, signature: try enclave.signature(for: shown.message).derRepresentation))
+        #expect(closing == PassClosing(outcome: "approved"))
+        #expect(closing?.words == "Allowed once.")
+    }
+
+    @Test func anApproveSignatureSentAsRenewIsRefused() async throws {
+        try await connected()
+        let line = held()
+        let id = try #require(line["id"] as? String)
+        oriPass.say(line)
+        await until { !link.passAsks().isEmpty }
+        let shown = try #require(link.passAsks()[RecordName.pass(id)]?.request)
+        let closing = try await answered(line, .renew(request: id, signature: try enclave.signature(for: shown.message).derRepresentation))
+        #expect(closing == PassClosing(outcome: "refused", reason: "bad-signature"))
+        #expect(closing?.failed == true)
+        #expect(closing?.words == "OriPass couldn't verify this iPhone's answer.")
+    }
+
+    @Test func aRenewSignatureSentAsApproveIsRefused() async throws {
+        try await connected()
+        let line = held()
+        let id = try #require(line["id"] as? String)
+        oriPass.say(line)
+        await until { !link.passAsks().isEmpty }
+        let shown = try #require(link.passAsks()[RecordName.pass(id)]?.request)
+        let closing = try await answered(line, .approve(request: id, signature: try enclave.signature(for: shown.renewMessage).derRepresentation))
+        #expect(closing == PassClosing(outcome: "refused", reason: "bad-signature"))
+    }
+
+    /// The Mac carries Renew for a pass that stands, and OriPass says why it did nothing.
+    @Test func renewForAPassThatStandsIsNotHeld() async throws {
+        try await connected()
+        let line = request()
+        let id = try #require(line["id"] as? String)
+        oriPass.say(line)
+        await until { !link.passAsks().isEmpty }
+        let shown = try #require(link.passAsks()[RecordName.pass(id)]?.request)
+        #expect(shown.renewal == nil)
+        let closing = try await answered(line, .renew(request: id, signature: try enclave.signature(for: shown.renewMessage).derRepresentation))
+        #expect(closing?.words == "The pass still stands, so there was nothing to renew.")
+    }
+
+    @Test func aCallerThatHangsUpClosesAsGoneOnThePhone() async throws {
+        OriPassLine.closedLife = .milliseconds(400)
+        defer { OriPassLine.closedLife = .seconds(60) }
+        try await connected()
+        let line = held()
+        let id = try #require(line["id"] as? String)
+        oriPass.say(line)
+        await until { !link.passAsks().isEmpty }
+        // Buzzed for, with Renew on its notification.
+        link.nudge(link.snapshot(), locked: true)
+        let nudgeID = CKRecord.ID(recordName: RecordName.nudge(id), zoneID: try #require(link.keys).zone)
+        let nudge = try #require(link.outbox[nudgeID]).open(NudgeInfo.self, key: try #require(link.keys).state)
+        #expect(nudge.renewal?.hours == "8")
+
+        oriPass.say(["type": "closed", "id": id, "outcome": "gone"])
+        await until { link.passAsks()[RecordName.pass(id)]?.closed != nil }
+        let gone = try #require(try phoneReads(id))
+        #expect(gone.closed == PassClosing(outcome: "gone"))
+        #expect(gone.closed?.words == "The command that asked stopped waiting.")
+        // Its nudge goes, it buzzes no more, and it can't be answered.
+        link.nudge(link.snapshot(), locked: true)
+        #expect(link.doomed.contains(nudgeID))
+        #expect(!link.nudged.contains(id))
+        #expect(try command(.approve(request: id, signature: Data([1]))).reason == "No longer waiting")
+        // A late `closed` doesn't change how it ended.
+        oriPass.say(["type": "closed", "id": id, "outcome": "refused", "reason": "replay"])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(link.passAsks()[RecordName.pass(id)]?.closed?.outcome == "gone")
+        // And after its minute, here a moment, it leaves.
+        await until { link.passAsks().isEmpty }
+        #expect(link.passAsks().isEmpty)
+    }
+
+    @Test func anEndThePhoneDoesntKnowReadsAsEnded() async throws {
+        try await connected()
+        let line = held()
+        let id = try #require(line["id"] as? String)
+        oriPass.say(line)
+        await until { !link.passAsks().isEmpty }
+        oriPass.say(["type": "closed", "id": id, "outcome": "eclipsed"])
+        await until { link.passAsks()[RecordName.pass(id)]?.closed != nil }
+        #expect(try phoneReads(id)?.closed?.words == "Ended.")
+    }
+
+    @Test func nothingIsRenewedThatOriPassNeverSent() async throws {
+        try await connected()
+        #expect(try command(.renew(request: UUID().uuidString.lowercased(), signature: Data([1]))).reason == "No longer waiting")
+        #expect(await oriPass.hear(within: .milliseconds(300)) == nil)
+    }
+
     // MARK: No agent
 
     /// No path from an agent: a pass isn't a conversation's ask, so answer_ask, the queue, read_plan
     /// and an `answer` command find nothing, and nothing reaches OriPass.
-    @Test func noAgentCanAnswerIt() async throws {
+    @Test(arguments: [false, true])
+    func noAgentCanAnswerIt(heldPass: Bool) async throws {
         try await connected()
-        let line = request()
+        let line = heldPass ? held() : request()
         let id = try #require(line["id"] as? String)
         oriPass.say(line)
         await until { !link.passAsks().isEmpty }

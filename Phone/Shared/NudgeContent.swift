@@ -11,8 +11,9 @@ enum NudgeContent {
         content.body = nudge.body
         content.threadIdentifier = nudge.thread.uuidString
         if nudge.kind == .pass {
-            // OriPass's words as they came, the first heading them.
-            content.body = nudge.body.split(separator: "\n", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+            // OriPass's words as they came, the first heading them, and what Renew would do.
+            let rest = nudge.body.split(separator: "\n", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+            content.body = [rest, nudge.renewal?.line() ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
             content.threadIdentifier = NotifyCategory.pass
         }
         content.interruptionLevel = nudge.kind.asks ? .timeSensitive : .active
@@ -31,7 +32,7 @@ enum NudgeContent {
     private static func category(for nudge: NudgeInfo) async -> String {
         switch nudge.kind {
         case .reply, .failed, .stopped: return NotifyCategory.reply
-        case .pass: return NotifyCategory.pass
+        case .pass: return nudge.renewal == nil ? NotifyCategory.pass : NotifyCategory.passRenew
         case .question:
             guard !nudge.options.isEmpty, let ask = nudge.ask else { return NotifyCategory.question }
             let identifier = NotifyCategory.options(ask)

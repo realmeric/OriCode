@@ -17,9 +17,14 @@ struct HomeView: View {
         store.asks.values.sorted { ($0.asked, $0.id) < ($1.asked, $1.id) }
     }
 
-    /// OriPass's, which head the list: one lives two minutes.
+    /// OriPass's, which head the list: one lives ten minutes at most, and a minute more once it
+    /// has ended, to say how.
     private var passes: [PassAsk] {
         store.passes.values.sorted { ($0.asked, $0.id) < ($1.asked, $1.id) }
+    }
+
+    private var waitingCount: Int {
+        asks.count + passes.count { $0.closed == nil }
     }
 
     /// Projects with threads, in the Mac's order; in each, a thread asking first, then those at
@@ -60,10 +65,12 @@ struct HomeView: View {
                                 .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
                         }
                     } header: {
-                        Text("\(asks.count + passes.count) waiting on you")
-                            .font(.subheadline)
-                            .foregroundStyle(Ink.secondary)
-                            .textCase(nil)
+                        if waitingCount > 0 {
+                            Text("\(waitingCount) waiting on you")
+                                .font(.subheadline)
+                                .foregroundStyle(Ink.secondary)
+                                .textCase(nil)
+                        }
                     }
                 }
                 ForEach(sections, id: \.project?.id) { section in

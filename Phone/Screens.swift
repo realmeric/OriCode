@@ -9,7 +9,8 @@ import UserNotifications
 /// no threads yet, for a notification's tap to land before they've come. `simctl push` never starts
 /// the notification extension, so launched with `-Post` and a Nudge's JSON as well, the app posts
 /// what the extension would write, four seconds on or `-PostAfter` seconds, for a script to catch. `long`,
-/// `streaming`, `opened`, `new`, `waiting`, `failed` or `pictures` for a thread's conversation (Screens+Talk.swift).
+/// `streaming`, `opened`, `new`, `waiting`, `failed` or `pictures` for a thread's conversation (Screens+Talk.swift), and
+/// `oripass`, `renew`, `gone` or `register` for OriPass's card (Screens+OriPass.swift).
 enum Screens {
     static let storeID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
     static let waterID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
@@ -58,7 +59,7 @@ enum Screens {
         let projects = [oricode, site, none]
         let threads = [store, review, water, blog, deploy, notes]
         switch name {
-        case "home", "compose", "oripass", "register":
+        case "home", "compose", "oripass", "register", "renew", "gone":
             var quiet = threads
             quiet[0].status = .working
             quiet[4].status = .working

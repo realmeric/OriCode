@@ -300,8 +300,11 @@ public struct NudgeInfo: Codable, Equatable, Sendable {
     public var project: ProjectInfo?
     /// The agent it runs on, for the mark of a thread in no project.
     public var agent: String?
+    /// OriPass's offer to renew a held pass, which puts Renew on the notification.
+    public var renewal: PassRenewal?
 
-    public init(kind: Kind, title: String, body: String, thread: UUID, ask: String?, options: [String], project: ProjectInfo? = nil, agent: String? = nil) {
+    public init(kind: Kind, title: String, body: String, thread: UUID, ask: String?, options: [String], project: ProjectInfo? = nil, agent: String? = nil,
+                renewal: PassRenewal? = nil) {
         self.kind = kind
         self.title = title
         self.body = body
@@ -310,6 +313,7 @@ public struct NudgeInfo: Codable, Equatable, Sendable {
         self.options = options
         self.project = project
         self.agent = agent
+        self.renewal = renewal
     }
 
     /// The thread a pass's nudge names, which is none.
@@ -380,6 +384,9 @@ public struct Command: Codable, Equatable, Sendable {
         /// OriPass's request allowed with Face ID: the phone's signature over what OP-88 says is
         /// signed, which the Mac hands to OriPass as it is.
         case approve(request: String, signature: Data)
+        /// Renew under Face ID (OP-91): the signature over what OP-91 says is signed, which stands
+        /// a held pass again and answers the request.
+        case renew(request: String, signature: Data)
         case deny(request: String)
         /// This phone's key for OriPass and its proof, for Settings › Phone's Register.
         case register(ask: String, name: String, publicKey: Data, proof: Data)

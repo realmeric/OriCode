@@ -70,7 +70,9 @@ extension PhoneLink {
     func nudge(_ snapshot: Snapshot, locked: Bool = false) {
         guard let keys else { return }
         let asks = snapshot.asks
-        let waiting = Set(asks.values.map(\.id)).union(snapshot.passes.values.map(\.id))
+        // A pass OriPass has closed is up only to say how it ended, and its nudge goes.
+        let passes = snapshot.passes.values.filter { $0.closed == nil }
+        let waiting = Set(asks.values.map(\.id)).union(passes.map(\.id))
         for id in nudged.subtracting(waiting) {
             nudged.remove(id)
             delete(CKRecord.ID(recordName: RecordName.nudge(id), zoneID: keys.zone))
@@ -81,7 +83,7 @@ extension PhoneLink {
             delete(record.recordID)
         }
         let fresh = asks.values.filter { !nudged.contains($0.id) && !passed.contains($0.id) }
-        let freshPasses = snapshot.passes.values.filter { !nudged.contains($0.id) && !passed.contains($0.id) }
+        let freshPasses = passes.filter { !nudged.contains($0.id) && !passed.contains($0.id) }
         guard !fresh.isEmpty || !freshPasses.isEmpty else { return }
         guard locked || nudging else {
             // Seen while Meriç was at the Mac: not buzzed later for the same ask, except at a lock.

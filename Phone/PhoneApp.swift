@@ -140,7 +140,7 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         nonisolated(unsafe) let push = info
         let category = response.notification.request.content.categoryIdentifier
         Task { @MainActor in
-            if category == NotifyCategory.pass {
+            if NotifyCategory.passes.contains(category) {
                 await passAnswered(action: action, pass: strings["ask"])
             } else if action == UNNotificationDefaultActionIdentifier {
                 await open(strings["nudge"], push: push)
@@ -188,9 +188,9 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         _ = await store.sendNow(command)
     }
 
-    /// OriPass's: a tap or Allow lands on home, where its card heads the list, and Allow asks for
-    /// Face ID there, since a key that answers to a face can't sign behind the lock screen. Deny
-    /// signs nothing and goes from the notification.
+    /// OriPass's: a tap, Allow Once or Renew lands on home, where its card heads the list, and a yes
+    /// asks for Face ID there, since a key that answers to a face can't sign behind the lock screen.
+    /// Deny signs nothing and goes from the notification.
     private func passAnswered(action: String, pass: String?) async {
         guard let pass else { return }
         if action == NotifyCategory.deny {
@@ -199,7 +199,8 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         }
         router.composing = false
         router.path = []
-        if action == NotifyCategory.allow { router.allowing = pass }
+        if action == NotifyCategory.allow { router.answering = Router.PassYes(pass: pass, renew: false) }
+        if action == NotifyCategory.renew { router.answering = Router.PassYes(pass: pass, renew: true) }
         // A pass is held in memory alone, so a cold start reads it first.
         await store.fetch()
     }
@@ -241,6 +242,12 @@ final class Router {
     var path: [UUID] = []
     /// The new thread's sheet is up.
     var composing = false
-    /// OriPass's request whose notification Allow opened the app, for its card to ask Face ID.
-    var allowing: String?
+    /// OriPass's request whose notification's Allow Once or Renew opened the app, for its card to
+    /// ask Face ID.
+    var answering: PassYes?
+
+    struct PassYes: Equatable {
+        var pass: String
+        var renew: Bool
+    }
 }

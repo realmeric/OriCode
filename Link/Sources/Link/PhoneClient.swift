@@ -48,8 +48,8 @@ public final class PhoneClient {
     public private(set) var projects: [UUID: ProjectInfo] = [:]
     public private(set) var threads: [UUID: ThreadInfo] = [:]
     public private(set) var asks: [String: AskInfo] = [:]
-    /// What OriPass leaves to this phone, by its id. Memory only, like `talk`: a request lives two
-    /// minutes and is never written to the phone's disk.
+    /// What OriPass leaves to this phone, by its id. Memory only, like `talk`: a request lives ten
+    /// minutes at most and is never written to the phone's disk.
     public private(set) var passes: [String: PassAsk] = [:]
     public private(set) var sent: [String: Sent] = [:]
     /// The conversation on screen. Memory only: it's in neither the cache nor any file.
@@ -397,14 +397,22 @@ public final class PhoneClient {
         passes = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
     }
 
-    /// The made-up Mac took a command: a pass answered leaves, as OriPass's `closed` would take it.
+    /// The made-up Mac took a command: a pass answered ends as OriPass's `closed` would say, and a
+    /// registration leaves.
     public func settleForScreenshots(_ id: String) {
         sent[id]?.state = .done
         switch sent[id]?.action {
-        case .approve(let request, _), .deny(let request): passes[request] = nil
+        case .approve(let request, _): passes[request]?.closed = PassClosing(outcome: "approved")
+        case .renew(let request, _): passes[request]?.closed = PassClosing(outcome: "renewed")
+        case .deny(let request): passes[request]?.closed = PassClosing(outcome: "denied")
         case .register(let ask, _, _, _): passes[ask] = nil
         default: break
         }
+    }
+
+    /// OriPass on the made-up Mac closed a request by itself, as a caller hanging up does.
+    public func closeForScreenshots(_ pass: String, _ closing: PassClosing) {
+        passes[pass]?.closed = closing
     }
 
     /// A message the made-up Mac refused.
