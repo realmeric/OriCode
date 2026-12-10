@@ -184,8 +184,11 @@ final class OriPassLine {
     }
 
     /// What stood on the connection goes with it: OriPass sends what's still open down the next.
+    /// OriPass shuts the socket as its last pass goes, before it can say `closed`, so a request
+    /// still open reads as ended for its minute; one sent again down the next is open again.
     private func lost() {
         reachable = false
+        for (request, came) in requests.values { keep(Closed(request: request, came: came, closing: PassClosing(outcome: ""))) }
         requests = [:]
         if registeringAsk != nil { endRegistering(.idle) }
     }
@@ -211,7 +214,9 @@ final class OriPassLine {
             }
         case "request":
             guard let request = PassRequest(line: said) else { return Self.logger.error("a request that didn't read") }
-            requests[request.id] = (request, requests[request.id]?.came ?? .now)
+            requests[request.id] = (request, requests[request.id]?.came ?? closed[request.id]?.came ?? .now)
+            closed[request.id] = nil
+            closedClocks.removeValue(forKey: request.id)?.cancel()
         case "closed":
             // Heard twice for an id, when a late approve is a replay: the first end is the one kept.
             guard let id else { return }

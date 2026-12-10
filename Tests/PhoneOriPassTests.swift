@@ -216,18 +216,24 @@ struct PhoneOriPassTests {
         let line = request()
         oriPass.say(line)
         await until { !link.passAsks().isEmpty }
+        let id = try #require(line["id"] as? String)
+        let came = try #require(link.passAsks()[RecordName.pass(id)]).asked
+        // OriPass shuts the socket as its last pass goes, before any `closed`: the phone reads it ended.
         oriPass.shut()
         await until { !link.oriPass.reachable }
-        #expect(link.passAsks().isEmpty)
+        #expect(link.passAsks()[RecordName.pass(id)]?.closed?.words == "Ended.")
+        #expect(try command(.approve(request: id, signature: Data([1]))).reason == "No longer waiting")
         // OriPass makes its socket again, and sends what's still open after the welcome.
         try oriPass.open()
         let hello = try #require(await oriPass.hear(within: .seconds(2)))
         #expect(hello["type"] as? String == "hello")
         oriPass.say(["type": "welcome", "phone": NSNull()])
         oriPass.say(line)
-        await until { !link.passAsks().isEmpty }
+        await until { link.passAsks()[RecordName.pass(id)]?.closed == nil }
         #expect(link.oriPass.phone == nil)
         #expect(link.passAsks().count == 1)
+        #expect(link.passAsks()[RecordName.pass(id)]?.asked == came)
+        #expect(link.oriPass.closed.isEmpty)
     }
 
     /// The folder is watched: a socket made after the line started is found well inside the five
