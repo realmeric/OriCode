@@ -1038,6 +1038,12 @@ struct ItemView: View {
         case .ask(_, let ask):
             AskCard(ask: ask, cwd: cwd, thread: thread, listens: ask.requestId == listening)
         case .footer(_, let footer):
+            if !footer.made.isEmpty {
+                // The reply's own end, so the reply's gap before it rather than the footer's.
+                FilesCard(files: footer.made)
+                    .padding(.top, 6)
+                    .padding(.bottom, 8)
+            }
             FooterLine(footer: footer, water: water)
         case .note(_, let text):
             Text(text)

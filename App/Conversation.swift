@@ -202,6 +202,8 @@ struct TurnFooter: Hashable {
     var files = 0
     var added = 0
     var deleted = 0
+    /// The files the turn made to be opened (TurnFiles), which the end of its reply lists.
+    var made: [TurnFiles.File] = []
 }
 
 /// A message sent while a turn runs, until Claude takes it up. It isn't part of the conversation
@@ -1063,6 +1065,36 @@ final class Conversation {
         return ToolSummary.relative(file, to: cwd)
     }
 
+    /// The files the turn that just ended made (TurnFiles), found off the main thread and kept on
+    /// its footer as a turn.files event, so reopening the thread reads no disk for them.
+    private func findMade(since: Date) {
+        var paths: [String] = []
+        var said: [String] = []
+        for item in items.reversed() {
+            if item.startsTurn { break }
+            switch item {
+            case .text(_, let text):
+                said.append(text)
+            case .tool(_, let call) where ![.read, .search, .list].contains(call.kind):
+                if call.isEdit || call.kind == .notebook, let file = call.file { paths.append(file) }
+                said += [call.shown("command"), call.result].compactMap(\.self)
+            default:
+                break
+            }
+        }
+        guard !paths.isEmpty || !said.isEmpty else { return }
+        let (cwd, named, texts) = (chat.cwd, Array(paths.reversed()), Array(said.reversed()))
+        Task {
+            let made = await Task.detached(priority: .utility) {
+                TurnFiles.made(paths: named, said: texts, cwd: cwd, since: since)
+            }.value
+            guard !made.isEmpty else { return }
+            keep("turn.files", ["event": "turn.files", "files": .array(made.map(\.json))])
+            if drawn() { clock.fill() }
+            if !running { flush() }
+        }
+    }
+
     private func writeInTurn() {
         for (kind, line) in inTurn { record(kind, line) }
         inTurn = []
@@ -1200,6 +1232,7 @@ final class Conversation {
             }
             writeInTurn()
             record(event.name, event.body)
+            findMade(since: .now.addingTimeInterval(-(event.body["durationMs"]?.double ?? 0) / 1000 - 2))
             writeUnderTurn()
             endedByItself = QueuedMessage.endedByItself(event.body["stopReason"]?.string, failed: failed)
             if !endedByItself { handBackQueue() }
@@ -1875,6 +1908,14 @@ final class Conversation {
             // one is ⌘⇧I's to show, and the opener's call line's.
             guard let act = ThreadAct(body), !(act.by && [.opened, .messaged, .stopped, .did].contains(act.act)), !(act.act == .opened && !act.by) else { break }
             items.append(.act(id: id, thread: act.thread, text: act.words, hover: act.hover))
+        case "turn.files":
+            // Found once its footer was written, so it's the latest footer's, with the next turn's
+            // first events perhaps already after it.
+            guard let index = items.lastIndex(where: { if case .footer = $0 { true } else { false } }),
+                  case .footer(let footerId, var footer) = items[index]
+            else { break }
+            footer.made = body["files"]?.array?.compactMap(TurnFiles.File.init) ?? []
+            items[index] = .footer(id: footerId, footer: footer)
         case "thread.overlap":
             guard let same = SameFile(body) else { break }
             items.append(.act(id: id, thread: same.with?.id ?? same.thread, text: same.words, hover: same.path))

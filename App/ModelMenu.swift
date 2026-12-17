@@ -135,7 +135,7 @@ struct ModelMenu: View {
         }
         .onChange(of: ObjectIdentifier(state)) { state.modelButtonFrame = frame }
         // The words a narrow composer's button leaves out are here.
-        .help(chooses ? choosingLine : says == .all ? "Model and permission mode" : ([name] + (level.map { [Self.effortName($0)] } ?? [])).joined(separator: ", ") + ". Model and permission mode")
+        .help(helpLine)
         .accessibilityLabel("Model: \(selectedModel?.name ?? "none")")
         .accessibilityValue(chooses
             ? ["the head chooses", level.map { "now at \(Self.effortName($0))" }].compactMap { $0 }.joined(separator: ", ")
@@ -144,6 +144,15 @@ struct ModelMenu: View {
     }
 
     private var name: String { selectedModel?.shortName ?? "Model" }
+
+    /// The words a narrow composer's button leaves out, cut out of `body`, where Xcode 27.3 gave up
+    /// type-checking them.
+    private var helpLine: String {
+        if chooses { return choosingLine }
+        if says == .all { return "Model and permission mode" }
+        let words: [String] = [name] + (level.map { [Self.effortName($0)] } ?? [])
+        return words.joined(separator: ", ") + ". Model and permission mode"
+    }
 
     /// The level in effect, the thread's or Default's.
     private var level: String? { shownEffort ?? model.defaultLevel(for: chat) }
