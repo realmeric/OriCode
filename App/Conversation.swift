@@ -1232,7 +1232,10 @@ final class Conversation {
             }
             writeInTurn()
             record(event.name, event.body)
+#if DEBUG
+            // Molten only: the files card stays out of releases until it has more to it (K-414).
             findMade(since: .now.addingTimeInterval(-(event.body["durationMs"]?.double ?? 0) / 1000 - 2))
+#endif
             writeUnderTurn()
             endedByItself = QueuedMessage.endedByItself(event.body["stopReason"]?.string, failed: failed)
             if !endedByItself { handBackQueue() }
